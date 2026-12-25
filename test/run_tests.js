@@ -10732,6 +10732,42 @@ function inBox(x, y, box) {
         r.close();
     });
 
+
+    await test('README feature list auto-sync script: bullet extraction, newest-first insert, idempotent replace', () => {
+        const sync = require(path.join(ROOT, 'release', 'sync_readme_features.js'));
+        const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-readme-'));
+        try {
+            const sample = '# x\n\n## 中文\n\n说明文字。\n\n- **功能A**：说明\n  - 子项\n- **功能B**：说明\n\n## English\n\nProse.\n\n- **Feature A**: desc\n- **Feature B**: desc\n';
+            assert.strictEqual(sync.extractBullets(sync.pickSection(sample, 'zh')),
+                '- **功能A**：说明\n  - 子项\n- **功能B**：说明');
+            assert.strictEqual(sync.extractBullets(sync.pickSection(sample, 'en')),
+                '- **Feature A**: desc\n- **Feature B**: desc');
+            fs.writeFileSync(path.join(tmp, 'README.md'), '# x\n\n<!-- FEATURE_LIST_START -->\n<!-- FEATURE_LIST_END -->\n');
+            fs.writeFileSync(path.join(tmp, 'README_EN.md'), '# x\n\n<!-- FEATURE_LIST_START -->\n<!-- FEATURE_LIST_END -->\n');
+            fs.writeFileSync(path.join(tmp, 'v0.10.1.md'), sample);
+            fs.writeFileSync(path.join(tmp, 'v0.10.2.md'), sample.replace(/A/g, 'C'));
+            assert.strictEqual(sync.upsertReadme(path.join(tmp, 'README.md'), '0.10.1', sync.extractBullets(sync.pickSection(sample, 'zh'))), true);
+            assert.strictEqual(sync.upsertReadme(path.join(tmp, 'README.md'), '0.10.2', '- new\n'), true);
+            let txt = fs.readFileSync(path.join(tmp, 'README.md'), 'utf8');
+            assert(txt.indexOf('### v0.10.2') < txt.indexOf('### v0.10.1'), 'newest release must appear first');
+            assert.strictEqual(sync.upsertReadme(path.join(tmp, 'README.md'), '0.10.2', '- new\n'), false, 'same content is idempotent');
+            assert.strictEqual(sync.upsertReadme(path.join(tmp, 'README.md'), '0.10.1', '- replaced\n'), true);
+            txt = fs.readFileSync(path.join(tmp, 'README.md'), 'utf8');
+            assert(txt.indexOf('- replaced') > 0 && txt.indexOf('功能A') < 0, 're-running a version replaces its block');
+            assert.strictEqual((txt.match(/### v0\.10\.1/g) || []).length, 1, 'no duplicate release headings');
+            // Live READMEs must carry the markers & the latest release entry.
+            const curVer = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8')).version;
+            const zhReadme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+            const enReadme = fs.readFileSync(path.join(ROOT, 'README_EN.md'), 'utf8');
+            assert(zhReadme.indexOf('<!-- FEATURE_LIST_START -->') >= 0 && zhReadme.indexOf('<!-- FEATURE_LIST_END -->') >= 0, 'README.md needs feature list markers');
+            assert(enReadme.indexOf('<!-- FEATURE_LIST_START -->') >= 0 && enReadme.indexOf('<!-- FEATURE_LIST_END -->') >= 0, 'README_EN.md needs feature list markers');
+            assert(zhReadme.indexOf('### v' + curVer) >= 0, 'README.md must list the current release ' + curVer);
+            assert(enReadme.indexOf('### v' + curVer) >= 0, 'README_EN.md must list the current release ' + curVer);
+        } finally {
+            fs.rmSync(tmp, { recursive: true, force: true });
+        }
+    });
+
     console.log('\nAll ' + passed + ' tests passed.');
     process.exit(0);
 })().catch((err) => {

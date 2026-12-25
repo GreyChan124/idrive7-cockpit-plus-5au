@@ -148,6 +148,36 @@ jobs:
             gh release create "$TAG" "${ASSETS[@]}" --title "Cockpit+ v${VER} (FullView Stack)" --notes "$NOTES"
           fi
 
+      - name: Sync README feature list for this release
+        run: |
+          VER="${{ steps.meta.outputs.version }}"
+          TAG="${{ steps.meta.outputs.tag }}"
+          node release/sync_readme_features.js --version "$VER" --notes "docs/releases/v${VER}.md"
+          if git diff --quiet -- README.md README_EN.md; then
+            echo "README feature list already up to date"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add README.md README_EN.md
+          git commit -m "docs: update README feature list for v${VER}"
+          # Tag builds run on a detached HEAD; rebase onto the latest main before pushing.
+          git fetch -q origin main
+          if [ "$(git rev-parse origin/main)" != "$(git rev-parse HEAD)" ]; then
+            if ! git rebase -q origin/main; then
+              git rebase --abort || true
+              echo "::warning::Could not rebase README update onto main; push README manually."
+              exit 0
+            fi
+          fi
+          for attempt in 1 2 3; do
+            if git -c http.version=HTTP/1.1 push origin HEAD:main; then
+              break
+            fi
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep 3
+          done
+
       - name: Create or update floating catalog release for MGU Store
         env:
           GH_TOKEN: ${{ github.token }}
