@@ -8678,10 +8678,10 @@ function inBox(x, y, box) {
         assert.strictEqual(mg.visible, true, 'offline-changed GPU marquee must reveal once drained');
         rReal.close();
 
-        // 8. app.json must keep default 192 MB budget (no memoryKB override), brakeIndicator default 'off', and synced 0.10.9 / 1.2.26 / 2.9.18 versions
+        // 8. app.json must keep default 192 MB budget (no memoryKB override), brakeIndicator default 'off', and synced 0.10.10 / 1.2.26 / 2.9.18 versions
         const appSpec2 = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
         assert.strictEqual(appSpec2.memoryKB, undefined, 'app.json must NOT set memoryKB override');
-        assert.strictEqual(appSpec2.version, '0.10.9', 'app.json version must be 0.10.9');
+        assert.strictEqual(appSpec2.version, '0.10.10', 'app.json version must be 0.10.10');
         assert.strictEqual(appSpec2.requires['cockpit-fullview'], '1.2.26', 'app.json must require cockpit-fullview 1.2.26');
         assert.strictEqual(appSpec2.requires['waze-on-cluster'], '2.9.18', 'app.json must require waze-on-cluster 2.9.18');
         const smartAlertsItem = appSpec2.settings.find((it) => it && it.key === 'smartAlerts');
@@ -8689,6 +8689,14 @@ function inBox(x, y, box) {
         assert.strictEqual(smartAlertsItem && smartAlertsItem.reset, 1, 'smartAlerts must set reset=1');
         const hudZoomItem = appSpec2.settings.find((it) => it && it.key === 'hudMapZoom');
         assert.strictEqual(hudZoomItem && hudZoomItem.default, 'zoom', 'hudMapZoom default must be zoom');
+        const hudJuncItem = appSpec2.settings.find((it) => it && it.key === 'hudJunctionMode');
+        assert.strictEqual(hudJuncItem && hudJuncItem.default, 'minimap_nav', 'hudJunctionMode default must be minimap_nav');
+        assert.strictEqual(hudJuncItem && hudJuncItem.reset, 1, 'hudJunctionMode must reset once so saved old auto default upgrades to minimap_nav');
+        assert.strictEqual(hudJuncItem.options[0][0], 'minimap_nav', 'first HUD junction option must be minimap_nav');
+        assert.strictEqual(hudJuncItem.options[1][0], 'minimap_always', 'second HUD junction option must be minimap_always');
+        const amapLaneItem = appSpec2.settings.find((it) => it && it.key === 'amapLaneOutput');
+        assert.strictEqual(amapLaneItem && amapLaneItem.default, 'turn_card', 'amapLaneOutput default must be turn_card');
+        assert.strictEqual(amapLaneItem && amapLaneItem.reset, 1, 'amapLaneOutput must reset once so saved old cutout upgrades to turn_card');
         const brakeItem = appSpec2.settings.find((it) => it && it.key === 'brakeIndicator');
         assert.strictEqual(brakeItem && brakeItem.default, 'off', 'brakeIndicator default in app.json must be off');
         r.close();
