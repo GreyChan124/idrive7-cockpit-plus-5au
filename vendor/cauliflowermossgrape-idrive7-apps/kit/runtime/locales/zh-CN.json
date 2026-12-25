@@ -607,5 +607,14 @@
   "Sharp 1:1 zoom (1.3x, default)": "高清1:1放大 (1.3x 默认)",
   "Close-up (1.6x)": "路口特写放大 (1.6x)",
   "Amap traffic light (HUD countdown + green flash)": "高德红绿灯 (HUD倒计时+仪表绿闪)",
-  "Amap synced speed limit sign": "高德同步限速牌"
+  "Amap synced speed limit sign": "高德同步限速牌",
+  "Dynamic overspeed alert": "动态超速提醒",
+  "Traffic light pass advice": "红绿灯通过性预警",
+  "Destination range estimate": "到达续航预估",
+  "HUD auto-hide by scene": "按场景自动收起 HUD",
+  "Hide HUD map at low speed (<15 km/h)": "低速收起 HUD 地图 (<15 km/h)",
+  "Hide all HUD overlays at low speed (<15 km/h)": "低速收起整个 HUD (<15 km/h)",
+  "Hide all HUD overlays in Park": "P 挡收起整个 HUD",
+  "BC long-press toggles HUD": "长按 BC 键切换隐藏 HUD",
+  "Trip summary card": "行程小结卡片"
 }

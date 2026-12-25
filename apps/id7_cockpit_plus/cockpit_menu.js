@@ -55,6 +55,8 @@ const names = {
     alerts: ['Alert previews', '预警演示', '警示預覽'],
     sensors: ['Sensor request', '传感器请求', '感測器請求'],
     temps: ['Oil / coolant / gearbox', '机油 / 冷却液 / 变速箱', '機油 / 冷卻液 / 變速箱'],
+    tripSummary: ['Trip summary card', '行程小结卡片', '行程小結卡片'],
+    tripView: ['View trip summary', '查看本段行程小结', '查看本段行程小結'],
     scene: ['Preview scene', '预览场景', '預覽場景'],
     ordinary: ['City', '城市道路', '城市道路'],
     junction: ['Junction', '路口放大', '路口放大'],
@@ -148,11 +150,19 @@ const CUSTOM_RED_KEYS = {
     hudJunctionMode: true,
     hudTrafficLight: true,
     amapSpeedLimit: true,
+    overspeedAlert: true,
+    trafficLightAdvice: true,
+    destEnergyEstimate: true,
+    hudAutoHide: true,
+    hudBcLongPressToggle: true,
+    tripSummary: true,
+    tripView: true,
 };
 
 const pages = {
     home: 'cluster nav hud layout system diagnostics custom',
-    custom: 'customMinimalCluster turnCardPlate amapLaneOutput hudLayoutV2 hudMapSize hudMapZoom hudJunctionMode hudTrafficLight amapSpeedLimit',
+    custom: 'customMinimalCluster turnCardPlate amapLaneOutput hudLayoutV2 hudMapSize hudMapZoom hudJunctionMode hudTrafficLight amapSpeedLimit ' +
+        'overspeedAlert trafficLightAdvice destEnergyEstimate hudAutoHide hudBcLongPressToggle tripSummary tripView',
     system: 'enabled driverProfileOwn displayTarget vehicle uiLanguage smartAlerts unitSystem tempUnit fuelEffUnit evEffUnit pressUnit coldOilC oilWarnC coolantWarnC gearboxWarnC about classicMenu',
     about: 'aboutSupport aboutLicense',
     diagnostics: 'record exportLogs stopExport read details alerts',
@@ -411,6 +421,11 @@ function createMenu(ctx, actions) {
         } else if (view === 'about') {
             data.version = (ctx.spec && ctx.spec.version) ? ('v' + ctx.spec.version) : '';
             data.url = DONATE_URL;
+        } else if (view === 'custom') {
+            const ts = typeof actions.tripSummary === 'function' ? (actions.tripSummary() || {}) : {};
+            data.tripText = ts.text || '';
+            data.tripValid = !!ts.valid;
+            data.tripActive = !!ts.active;
         }
         return data;
     }
@@ -587,6 +602,8 @@ function createMenu(ctx, actions) {
             page = key;
             // Land directly on the 1st actionable item (no redundant Back row)
             index = 0;
+        } else if (key === 'tripView') {
+            if (typeof actions.showTripSummary === 'function') actions.showTripSummary();
         } else if (key === 'classicMenu') {
             if (actions.classicMenu) actions.classicMenu();
         } else if (page === 'hudCalib') {
@@ -702,6 +719,14 @@ function createMenu(ctx, actions) {
             if (key === 'aboutSupport') return { key, label: word('aboutSupport'), value: word('aboutVoluntary'), selected: sel };
             if (key === 'aboutLicense') return { key, label: word('aboutLicense'), value: word('aboutLicSub'), selected: sel };
             if (key === 'hudCalib') return { key, label: word('hudCalib'), selected: sel };
+            if (key === 'tripView') {
+                return {
+                    key: key,
+                    label: word('tripView'),
+                    value: data.tripActive ? word('on') + (data.tripText ? (' · ' + data.tripText) : '') : (data.tripText || word('off')),
+                    selected: sel,
+                };
+            }
             if (key === 'calibBox') return { key, toggle: true, toggleOn: data.boxSec > 0, label: word('calibBox'), value: data.boxSec > 0 ? (word('on') + ' (' + data.boxSec + word('secUnit') + ')') : word('off'), selected: sel };
             if (key === 'calibDemo') {
                 const on = data.demoSec > 0;

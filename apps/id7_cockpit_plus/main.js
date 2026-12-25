@@ -20,6 +20,7 @@ const { OverlayRenderer } = require('./overlay_renderer');
 const { CidVisionClient } = require('./cid_vision_client');
 const { DriverProfileStore, migrateLaneSettings } = require('./driver_profile');
 const { DiagRecorder } = require('./diag_recorder');
+const { TripTracker } = require('./driving_assist');
 const { renderQrPng } = require('./qr_gen');
 const { formatTemp, formatSpeed } = require('./units');
 const DONATE_URL = 'https://hyperionism.github.io/cockpit-plus-donate/';
@@ -212,6 +213,7 @@ function createBackgroundRuntime(bg) {
             });
         },
     });
+    const tripTracker = new TripTracker({ dataDir, log });
     let shutdownFlushed = false;
     const flushOnShutdown = () => {
         if (shutdownFlushed) return;
@@ -277,6 +279,8 @@ function isStationaryForDemo(tel) {
         alertPreviewUntilMs: 0,
         hudCalibUntilMs: 0,
         hudReplayUntilMs: 0,
+        hudManualHidden: false,
+        tripSummaryPreviewUntilMs: 0,
         onUiTick: null,
         setHudCalib(sec, nowMs) {
             const now = typeof nowMs === 'number' ? nowMs : Date.now();
@@ -354,6 +358,12 @@ function isStationaryForDemo(tel) {
                 !(hub.navTracker && hub.navTracker.isSelfInjectingLanes()));
             const wantCidLane = (clusterLane || (customHud && settings.get('hudShowLanes') !== false)) && !nativeLaneLocked && (!(hn && hn.hasLanes) || laneOutputMode === 'oem');
             const sleeping = Boolean(telemetry && (telemetry.carLocked || telemetry.huPowerOff));
+            if (sleeping) state.hudManualHidden = false;
+            const tripState = tripTracker.update({ telemetry, profile, efficiency, now });
+            const tripPreviewing = state.tripSummaryPreviewUntilMs > now;
+            const tripSummary = tripPreviewing
+                ? (tripTracker.getLastTrip() || tripState.current)
+                : tripState.activeSummary;
             const cockpitMenuForeground = Object.keys(visiblePages).some((k) => k !== 'HUD_CALIB' && visiblePages[k]);
             if (sleeping) {
                 const ph = visionClient.getPhoneCalibrationStatus(now);
@@ -432,6 +442,9 @@ function isStationaryForDemo(tel) {
                 hudCalibActive,
                 hudReplayActive,
                 cidVision,
+                hudManuallyHidden: Boolean(state.hudManualHidden && !sleeping),
+                tripSummary: (settings.get('tripSummary') !== false) ? tripSummary : null,
+                tripCurrent: tripState.current,
                 syncHudJunctionCrop: (spec) => visionClient.syncHudJunctionCrop(spec),
             };
         },
@@ -617,6 +630,11 @@ function isStationaryForDemo(tel) {
     if (hub.mediaTracker) {
         hub.mediaTracker.onBcClick = () => {
             try { state.tick(Date.now(), false); } catch (e) { log.warn('bc tick: ' + (e.message || e)); }
+        };
+        hub.mediaTracker.onBcLongPress = () => {
+            if (settings.get('hudBcLongPressToggle') === false) return;
+            state.hudManualHidden = !state.hudManualHidden;
+            try { state.tick(Date.now(), true); } catch (e) { log.warn('bc long-press tick: ' + (e.message || e)); }
         };
         hub.mediaTracker.onMediaChange = () => {
             if (!mediaFastTimer) {
@@ -1237,6 +1255,36 @@ mgu.run({
                 };
             },
             exportLogs, stopExport,
+            tripSummary() {
+                const now = Date.now();
+                const last = tripTracker.getLastTrip();
+                const cur = tripTracker.getCurrentTrip();
+                const tp = last || cur;
+                const m = runtime.lastModel || {};
+                const u = m.units || { distUnit: 'km' };
+                const isMi = u.distUnit === 'mi';
+                const lang = getLanguage();
+                const active = runtime.tripSummaryPreviewUntilMs > now || tripTracker.summaryUntilMs > now;
+                if (!tp) return { valid: false, active: active, text: '' };
+                const dist = isMi ? (tp.distKm * 0.621371) : tp.distKm;
+                const mins = Math.max(1, Math.round((tp.durationSec || 0) / 60));
+                const minWord = lang === 'zh-CN' ? '\u5206\u949f' : (lang === 'zh-TW' ? '\u5206\u9418' : 'min');
+                return {
+                    valid: true,
+                    active: active,
+                    text: (dist >= 10 ? dist.toFixed(0) : dist.toFixed(1)) + (isMi ? ' mi' : ' km') + ' \u00b7 ' + mins + ' ' + minWord,
+                };
+            },
+            showTripSummary() {
+                const now = Date.now();
+                if (!tripTracker.getLastTrip() && !tripTracker.getCurrentTrip()) {
+                    tick(now, true);
+                    return false;
+                }
+                runtime.tripSummaryPreviewUntilMs = now + 12000;
+                tick(now, true);
+                return true;
+            },
             hudCalib() {
                 const now = Date.now();
                 return {

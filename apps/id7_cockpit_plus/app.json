@@ -2,7 +2,7 @@
   "id": "id7_cockpit_plus",
   "title": "Cockpit+",
   "description": "Cockpit+ for BMW iDrive 7 (KOMBI4 + HUD): calibrated KOMBI4 bezel SDF FullView with 340/7 halo & custom fade width, symmetric Center Small Map (0x203), Pure Stock 0x100+0x200 mode, smooth BC card cycling, camera-clearance turn card & ETA pill, and bold HUD navigation",
-  "version": "0.10.10",
+  "version": "0.10.11",
   "autostart": true,
   "license": "GPL-3.0-only",
   "vendor": "idrive7-cockpit-plus",
@@ -729,6 +729,12 @@
         "hudShowRoad",
         "hudShowTurn",
         "hudJunctionMode",
+        "overspeedAlert",
+        "trafficLightAdvice",
+        "destEnergyEstimate",
+        "hudAutoHide",
+        "hudBcLongPressToggle",
+        "tripSummary",
         "hudJunctionTriggerM",
         "hudShowLanes",
         "hudHeadway",
@@ -1165,6 +1171,61 @@
     {
       "key": "amapSpeedLimit",
       "label": "Amap synced speed limit sign",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "key": "overspeedAlert",
+      "label": "Dynamic overspeed alert",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "key": "trafficLightAdvice",
+      "label": "Traffic light pass advice",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "key": "destEnergyEstimate",
+      "label": "Destination range estimate",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "key": "hudAutoHide",
+      "label": "HUD auto-hide by scene",
+      "type": "choice",
+      "default": "map_low",
+      "reset": 1,
+      "options": [
+        [
+          "map_low",
+          "Hide HUD map at low speed (<15 km/h)"
+        ],
+        [
+          "all_low",
+          "Hide all HUD overlays at low speed (<15 km/h)"
+        ],
+        [
+          "all_park",
+          "Hide all HUD overlays in Park"
+        ],
+        [
+          "off",
+          "Off"
+        ]
+      ]
+    },
+    {
+      "key": "hudBcLongPressToggle",
+      "label": "BC long-press toggles HUD",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "key": "tripSummary",
+      "label": "Trip summary card",
       "type": "bool",
       "default": true
     },

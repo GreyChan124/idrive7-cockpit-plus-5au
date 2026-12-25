@@ -8678,10 +8678,10 @@ function inBox(x, y, box) {
         assert.strictEqual(mg.visible, true, 'offline-changed GPU marquee must reveal once drained');
         rReal.close();
 
-        // 8. app.json must keep default 192 MB budget (no memoryKB override), brakeIndicator default 'off', and synced 0.10.10 / 1.2.26 / 2.9.18 versions
+        // 8. app.json must keep default 192 MB budget (no memoryKB override), brakeIndicator default 'off', and synced 0.10.11 / 1.2.26 / 2.9.18 versions
         const appSpec2 = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
         assert.strictEqual(appSpec2.memoryKB, undefined, 'app.json must NOT set memoryKB override');
-        assert.strictEqual(appSpec2.version, '0.10.10', 'app.json version must be 0.10.10');
+        assert.strictEqual(appSpec2.version, '0.10.11', 'app.json version must be 0.10.11');
         assert.strictEqual(appSpec2.requires['cockpit-fullview'], '1.2.26', 'app.json must require cockpit-fullview 1.2.26');
         assert.strictEqual(appSpec2.requires['waze-on-cluster'], '2.9.18', 'app.json must require waze-on-cluster 2.9.18');
         const smartAlertsItem = appSpec2.settings.find((it) => it && it.key === 'smartAlerts');
@@ -10499,6 +10499,237 @@ function inBox(x, y, box) {
         } finally {
             fs.rmSync(tmp, { recursive: true, force: true });
         }
+    });
+
+
+    await test('v0.10.11 driving assist: overspeed, traffic-light pass verdict, destination range, HUD auto-hide, BC long-press & trip summary', () => {
+        const da = require(path.join(APP_DIR, 'driving_assist'));
+        const { OverlayRenderer } = require(path.join(APP_DIR, 'overlay_renderer'));
+        const { MediaTracker } = require(path.join(APP_DIR, 'media_tracker'));
+
+        // 1. Dynamic overspeed thresholds & hysteresis
+        assert.strictEqual(da.evaluateOverspeed(62, 60, 0).level, 0, 'within 3 km/h grace must not warn');
+        assert.strictEqual(da.evaluateOverspeed(63, 60, 0).level, 1, '+3 km/h over 60 limit -> amber');
+        assert.strictEqual(da.evaluateOverspeed(68, 60, 0).level, 2, '+8 km/h over 60 limit -> red');
+        assert.strictEqual(da.evaluateOverspeed(67.2, 60, 2).level, 2, 'hysteresis keeps red just below severe threshold');
+        assert.strictEqual(da.evaluateOverspeed(62, 60, 1).level, 1, 'hysteresis keeps amber just below warn threshold');
+        assert.strictEqual(da.evaluateOverspeed(62, 60, 0).level, 0, 'no hysteresis when previously clear');
+        assert.strictEqual(da.evaluateOverspeed(130, 120, 0).level, 1, '120 limit uses 5%/12% thresholds (+6 / +14.4)');
+        assert.strictEqual(da.evaluateOverspeed(135, 120, 0).level, 2);
+        assert.strictEqual(da.evaluateOverspeed(80, 10, 0).active, false, 'invalid limit ignored');
+        assert.strictEqual(da.evaluateOverspeed(80, null, 0).active, false, 'missing limit ignored');
+
+        // 2. Traffic-light passability kinematics (54 km/h = 15 m/s; stop distance = 15 + 225/6 = 52.5 m)
+        const TL = (o) => da.evaluateTrafficLightAdvice(Object.assign({ color: 'green', seconds: 10, distM: 100, speedKmh: 54 }, o));
+        assert.strictEqual(TL({ seconds: 10 }).state, 'pass', '10s green at 100m/54kmh: reach 6.67s + 1.2s margin <= 10s');
+        assert.strictEqual(TL({ seconds: 8 }).state, 'pass', '8s green >= 6.67s reach + 1.2s margin -> pass');
+        assert.strictEqual(TL({ seconds: 7.5 }).state, 'caution', '7.5s green: inside margin, can stop -> caution');
+        assert.strictEqual(TL({ seconds: 4 }).state, 'stop', '4s green: red before arrival, can stop -> stop');
+        assert.strictEqual(TL({ seconds: 2.5, distM: 30 }).state, 'pass', 'green about to end but too close to stop -> keep going');
+        assert.strictEqual(TL({ seconds: 2.5, distM: 30 }).reason, 'green_last');
+        assert.strictEqual(TL({ seconds: 3, distM: 100 }).reason, 'green_end');
+        assert.strictEqual(TL({ seconds: 0 }).state, 'pass', 'green without countdown -> pass');
+        const redStop = TL({ color: 'red', seconds: 40, distM: 100 });
+        assert.strictEqual(redStop.state, 'stop', 'red lasting past arrival, can stop -> stop');
+        assert.strictEqual(redStop.reason, 'red');
+        const redSoon = TL({ color: 'red', seconds: 5, distM: 100 });
+        assert.strictEqual(redSoon.state, 'upcoming', 'red ends before arrival (5+1.2 < 6.67s) -> green soon');
+        const redClose = TL({ color: 'red', seconds: 5, distM: 20 });
+        assert.strictEqual(redClose.state, 'caution', 'red and inside stopping distance -> brake caution');
+        assert.strictEqual(redClose.canStop, false);
+        assert.strictEqual(TL({ color: 'amber', seconds: 3, distM: 100 }).state, 'stop', 'amber with room to stop -> stop');
+        assert.strictEqual(TL({ color: 'amber', seconds: 3, distM: 20 }).state, 'pass', 'amber too close to stop -> proceed');
+        assert.strictEqual(TL({ color: 'green', speedKmh: 0 }).state, 'go', 'stopped at green -> go');
+        assert.strictEqual(TL({ color: 'red', speedKmh: 0 }).state, 'wait', 'stopped at red -> wait');
+        assert.strictEqual(TL({ color: 'amber', speedKmh: 0 }).state, 'wait');
+        assert.strictEqual(TL({ distM: 500 }).active, false, 'lights beyond 350 m give no pass advice');
+        assert.strictEqual(TL({ distM: null }).active, false, 'unknown distance gives no pass advice');
+        assert.strictEqual(TL({ color: 'purple' }).active, false);
+        assert.strictEqual(da.trafficAdviceLabel(redStop, 'zh-CN'), '停车等待');
+        assert.strictEqual(da.trafficAdviceLabel(redStop, 'zh-TW'), '停車等待');
+        assert.strictEqual(da.trafficAdviceLabel(redStop, 'en'), 'STOP');
+
+        // 3. Destination remaining range estimate
+        const DE = (o) => da.evaluateDestEnergy(Object.assign({ remainMeters: 50000, frangeKm: 120, erangeKm: null, soc: null, vehicleType: 'ice' }, o));
+        assert.strictEqual(DE({}).level, 'ok');
+        assert.strictEqual(DE({ frangeKm: 55 }).level, 'tight', '5 km left on arrival (<10 km) -> tight');
+        const shortE = DE({ frangeKm: 40 });
+        assert.strictEqual(shortE.level, 'short');
+        assert.strictEqual(shortE.shortKm, 10);
+        const evE = DE({ vehicleType: 'bev', frangeKm: null, erangeKm: 200, soc: 80, remainMeters: 100000 });
+        assert.strictEqual(evE.type, 'ev');
+        assert.strictEqual(evE.arriveSocPct, 40, 'EV 80% with 100 of 200 km left -> 40% on arrival');
+        assert.strictEqual(DE({ vehicleType: 'bev', frangeKm: 300, erangeKm: null }).active, false, 'BEV ignores fuel range');
+        const phevE = DE({ vehicleType: 'phev', frangeKm: 300, erangeKm: 50, remainMeters: 100000 });
+        assert.strictEqual(phevE.type, 'phev');
+        assert.strictEqual(phevE.arriveKm, 250);
+        assert.strictEqual(DE({ remainMeters: 200 }).active, false, 'destinations under 300 m ignored');
+
+        // 4. TripTracker integration + persisted summary
+        const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-trip-'));
+        try {
+            const tracker = new da.TripTracker({ dataDir: tmp });
+            let now = 1000000;
+            const feed = (speed, stage, extra) => {
+                now += 1000;
+                return tracker.update({
+                    telemetry: Object.assign({ speedKmh: speed, rpm: 1800, stage: stage || 'D', hvKw: null, carLocked: false, huPowerOff: false }, extra || {}),
+                    profile: { engineOn: true, vehicleType: 'ice' },
+                    efficiency: { lPerHour: 6 },
+                    now: now,
+                });
+            };
+            let st;
+            for (let i = 0; i < 61; i++) st = feed(60);
+            assert.ok(st.active, 'trip must start when moving');
+            assert.ok(tracker.getCurrentTrip() && tracker.getCurrentTrip().distKm > 0.9);
+            for (let i = 0; i < 4; i++) st = feed(0, 'D');
+            assert.ok(st.active, 'stopping briefly in D must not end trip');
+            for (let i = 0; i < 4; i++) st = feed(0, 'P');
+            const last = tracker.getLastTrip();
+            assert.ok(last, 'parking in P >=5s must finish and save trip');
+            assert.ok(Math.abs(last.distKm - 1.0) < 0.06, 'distance integrated from speed, got ' + last.distKm);
+            assert.ok(Math.abs(last.fuelL - 0.1) < 0.01, 'fuel integrated from L/h, got ' + last.fuelL);
+            assert.ok(last.fuelL100 > 9 && last.fuelL100 < 11, 'avg fuel L/100km ~10, got ' + last.fuelL100);
+            assert.ok(last.durationSec >= 55 && last.durationSec <= 70, 'duration ~60s, got ' + last.durationSec);
+            assert.ok(tracker.getActiveSummary(now) !== null, 'summary card stays active after parking');
+            assert.ok(new da.TripTracker({ dataDir: tmp }).getLastTrip().distKm > 0.9, 'last trip survives restart');
+            // Sleeping ends a trip without showing the card; parking with zero movement never creates a trip.
+            const tr2 = new da.TripTracker({ filePath: path.join(tmp, 'trip2.json') });
+            let n2 = 2000000;
+            const feed2 = (speed, extra) => { n2 += 1000; return tr2.update({ telemetry: Object.assign({ speedKmh: speed, rpm: 1800, stage: 'P' }, extra || {}), profile: { engineOn: true }, efficiency: { lPerHour: 6 }, now: n2 }); };
+            for (let i = 0; i < 5; i++) feed2(0);
+            assert.strictEqual(tr2.getLastTrip(), null, 'stationary P without movement creates no trip');
+            feed2(60);
+            for (let i = 0; i < 10; i++) feed2(60);
+            const sle = feed2(60, { carLocked: true });
+            assert.ok(sle.ended && !sle.active && tr2.getLastTrip(), 'sleep ends active trip');
+            assert.strictEqual(tr2.getActiveSummary(n2), null, 'sleep-ended trip does not pop the summary card');
+        } finally {
+            fs.rmSync(tmp, { recursive: true, force: true });
+        }
+
+        // 5. BC long-press fires toggle callback without flipping media page
+        const mt = new MediaTracker({ log: { info: () => {}, warn: () => {}, error: () => {} } });
+        let longPresses = 0;
+        mt.onBcLongPress = () => { longPresses++; };
+        assert.strictEqual(mt.feedStalk({ operationColumnStalks: 64 }, 1000, 'isc'), false);
+        assert.strictEqual(mt.feedStalk({ operationColumnStalks: 0 }, 2600, 'isc'), false, 'long press is never a BC page click');
+        assert.strictEqual(longPresses, 1);
+        assert.strictEqual(mt.bcLongPresses, 1);
+        assert.strictEqual(mt.pageIndex, 0, 'long press must not flip the right-widget page');
+        assert.strictEqual(mt.feedStalk({ operationColumnStalks: 64 }, 3000, 'isc'), false);
+        assert.strictEqual(mt.feedStalk({ operationColumnStalks: 0 }, 3100, 'isc'), true, 'short BC tap still flips page');
+
+        // 6. Renderer integration: verdicts, chips, ETA range segment, auto-hide & trip summary layers
+        const appSpec = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
+        const defaults = {};
+        appSpec.settings.forEach((x) => { defaults[x.key] = x.default; });
+        ['overspeedAlert', 'trafficLightAdvice', 'destEnergyEstimate', 'hudBcLongPressToggle', 'tripSummary'].forEach((k) => {
+            const it = appSpec.settings.find((x) => x && x.key === k);
+            assert(it && it.default === true, k + ' must default to true');
+        });
+        const ah = appSpec.settings.find((x) => x && x.key === 'hudAutoHide');
+        assert.strictEqual(ah && ah.default, 'map_low', 'hudAutoHide must default to map_low');
+        assert.strictEqual(ah && ah.reset, 1, 'hudAutoHide must carry reset so new default reaches upgrades');
+        const baseSettings = Object.assign({}, defaults, {
+            enabled: true, displayTarget: 'both', mapHostMode: 'fullview_dials',
+            hudNavMode: 'own_nav_minimap', hudJunctionMode: 'minimap_nav', hudLayoutV2: 'split_2a',
+            hudMapSize: 'xlarge', hudMapZoom: 'zoom', amapLaneOutput: 'turn_card',
+            turnCardPlate: 'oem_dark', customMinimalCluster: false,
+        });
+        const r = new OverlayRenderer({ allowPanel: true });
+        let lastCrop = null;
+        const mkModel = (o) => {
+            const x = o || {};
+            const spd = x.speed !== undefined ? x.speed : 68;
+            return {
+                units: unitsMod.METRIC_PRESET,
+                profile: { vehicleType: x.vehicleType || 'ice', engineOn: true, mode: 'gas_warm', isEv: false },
+                telemetry: {
+                    speedKmh: spd, rpm: 1800, stage: x.stage || 'D', driveMode: 'comfort',
+                    frangeKm: x.frangeKm !== undefined ? x.frangeKm : 55,
+                    erangeKm: null, soc: null, hvKw: null,
+                    hudNav: {
+                        routeActive: x.route !== false, guide: 'CAR_PLAY', hasLanes: false,
+                        turnDistMeters: x.distM !== undefined ? x.distM : 100,
+                        junctionTrigger: x.junctionTrigger !== undefined ? x.junctionTrigger : true,
+                        show: x.route === false ? null : { kind: 'turn', dir: 'STRAIGHT_ON', dist: '100', unit: 'm', road: 'Test Road' },
+                        eta: x.route === false ? null : { text: '12:30', remainSec: 900, remainMeters: x.remainMeters !== undefined ? x.remainMeters : 50000 },
+                    },
+                },
+                efficiency: { evKmPerKwh: null, fuelLPer100km: 7.4 },
+                cidVision: {
+                    daemonAlive: true, app: 'amap', lane: { active: false }, junction: { active: false },
+                    trafficLight: x.tl || { active: false },
+                    speedLimit: x.sl !== undefined ? x.sl : { active: true, limitKmh: 60 },
+                },
+                hudManuallyHidden: Boolean(x.manualHidden),
+                tripSummary: x.tripSummary || null,
+                syncHudJunctionCrop: (spec) => { lastCrop = spec; },
+            };
+        };
+        const at = 5000;
+        // Overspeed + green pass + tight destination range in one frame
+        r.render(mkModel({ speed: 68, tl: { active: true, color: 'green', seconds: 12 } }), baseSettings, at);
+        assert.strictEqual(r.lastSummary.overspeedLevel, 2, '68 in 60 zone -> red overspeed');
+        assert.strictEqual(r.lastSummary.trafficAdviceState, 'pass:green', '12s green at 100m/68kmh -> pass');
+        assert.strictEqual(r.lastSummary.destEnergyLevel, 'tight', '50 km route with 55 km range -> tight');
+        assert(r.layers.hud_traffic_info && r.layers.hud_traffic_info.visible, 'HUD traffic info row must show verdict/limit/overspeed/dest chips');
+        assert(r.layers.hud_traffic_info.cv.d.some((v) => v), 'HUD traffic info chips must contain painted pixels');
+        assert(r.layers.eta_pill && r.layers.eta_pill.visible, 'ETA pill visible during nav');
+        assert(r.layers.eta_pill.cv.d.some((v) => v), 'ETA pill must render destination range segment');
+        // Stop mode & switches: disabling overspeed/advice/dest hides them
+        r.render(mkModel({ speed: 30, sl: { active: true, limitKmh: 60 }, tl: { active: true, color: 'green', seconds: 4 } }), baseSettings, at + 500);
+        assert.strictEqual(r.lastSummary.overspeedLevel, 0);
+        assert.strictEqual(r.lastSummary.trafficAdviceState, 'stop:green_end', '4s green at 100m/30kmh (12s to reach) -> stop');
+        r.render(mkModel({ speed: 30, tl: { active: true, color: 'green', seconds: 4 } }), Object.assign({}, baseSettings, { overspeedAlert: false, trafficLightAdvice: false, destEnergyEstimate: false }), at + 1000);
+        assert.strictEqual(r.lastSummary.overspeedLevel, 0);
+        assert.strictEqual(r.lastSummary.trafficAdviceState, '');
+        assert.strictEqual(r.lastSummary.destEnergyLevel, '');
+        // Auto-hide: map_low hides only the HUD map crop below 15 km/h
+        r.render(mkModel({ speed: 30, route: true }), baseSettings, at + 1500);
+        assert.strictEqual(lastCrop.on, true, '30 km/h keeps HUD map');
+        assert.strictEqual(r.lastSummary.hudAutoHideMap, false);
+        r.render(mkModel({ speed: 10, route: true }), baseSettings, at + 2000);
+        assert.strictEqual(r.lastSummary.hudAutoHideMap, true);
+        assert.strictEqual(lastCrop.on, false, 'map_low hides HUD map below 15 km/h');
+        assert(r.layers.hud_nav && r.layers.hud_nav.visible, 'map_low keeps turn guidance visible');
+        // all_low hides entire HUD overlay set; off disables auto-hide
+        r.render(mkModel({ speed: 10, route: true }), Object.assign({}, baseSettings, { hudAutoHide: 'all_low' }), at + 2500);
+        assert.strictEqual(r.lastSummary.hudAutoHideAll, true);
+        assert(!r.layers.hud_nav || !r.layers.hud_nav.visible, 'all_low hides HUD nav overlays');
+        assert.strictEqual(lastCrop.on, false);
+        r.render(mkModel({ speed: 10, route: true }), Object.assign({}, baseSettings, { hudAutoHide: 'off' }), at + 3000);
+        assert.strictEqual(r.lastSummary.hudAutoHideMap, false);
+        assert.strictEqual(lastCrop.on, true, 'hudAutoHide=off keeps map at low speed');
+        // all_park hides in P standstill only; manual BC toggle hides regardless of speed
+        r.render(mkModel({ speed: 0, stage: 'P', route: true }), Object.assign({}, baseSettings, { hudAutoHide: 'all_park' }), at + 3500);
+        assert.strictEqual(r.lastSummary.hudAutoHideAll, true);
+        r.render(mkModel({ speed: 0, stage: 'D', route: true }), Object.assign({}, baseSettings, { hudAutoHide: 'all_park' }), at + 4000);
+        assert.strictEqual(r.lastSummary.hudAutoHideAll, false);
+        r.render(mkModel({ speed: 60, route: true, manualHidden: true }), baseSettings, at + 4500);
+        assert.strictEqual(r.lastSummary.hudAutoHideAll, true);
+        assert(!r.layers.hud_nav || !r.layers.hud_nav.visible, 'BC long-press manual hide hides HUD overlays');
+        assert.strictEqual(lastCrop.on, false, 'manual hide stops HUD map crop');
+        // Trip summary card on both cluster & HUD; suppresses map crop
+        r.render(mkModel({
+            speed: 0, stage: 'P', route: true,
+            tripSummary: { distKm: 12.34, durationSec: 1380, avgSpeedKmh: 32, maxSpeedKmh: 88, fuelL: 0.9, fuelL100: 7.4, evKwh: 0, evKmPerKwh: null, startedAt: 1000000, endedAt: 1000000 + 1380000 },
+        }), baseSettings, at + 5000);
+        assert(r.layers.trip_summary && r.layers.trip_summary.visible, 'cluster trip summary card must render');
+        assert.strictEqual(r.layers.trip_summary.rect.x, 760);
+        assert.strictEqual(r.layers.trip_summary.rect.y, 18);
+        assert.strictEqual(r.layers.trip_summary.rect.w, 400);
+        assert.strictEqual(r.layers.trip_summary.rect.h, 132);
+        assert(r.layers.trip_summary.cv.d.some((v) => v), 'cluster trip summary card must contain pixels');
+        assert(r.layers.hud_trip_summary && r.layers.hud_trip_summary.visible, 'HUD trip summary card must render');
+        assert(r.layers.hud_trip_summary.cv.d.some((v) => v), 'HUD trip summary card must contain pixels');
+        assert.strictEqual(lastCrop.on, false, 'trip summary suppresses HUD map crop');
+        r.render(mkModel({ speed: 0, stage: 'P', route: true, tripSummary: { distKm: 1, durationSec: 60, avgSpeedKmh: 60 } }),
+            Object.assign({}, baseSettings, { tripSummary: false }), at + 5500);
+        assert(!r.layers.trip_summary || !r.layers.trip_summary.visible, 'tripSummary=false disables the card');
+        r.close();
     });
 
     console.log('\nAll ' + passed + ' tests passed.');

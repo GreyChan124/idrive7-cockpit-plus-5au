@@ -43,6 +43,7 @@ const { buildStockBackdrop } = require('./image_decode');
 const { getCarTopSchematic } = require('./car_schematic');
 const { COVER_SIDE, computeTitleMarquee, resolveRightWidgetPage } = require('./media_tracker');
 const { computeIceBatteryCharge } = require('./signals');
+const { evaluateOverspeed, evaluateTrafficLightAdvice, trafficAdviceLabel, evaluateDestEnergy } = require('./driving_assist');
 const { LayoutStore, resolveWidgetRect } = require('./layout_config');
 
 const DEFAULT_CONF_DIR = '/var/opt/cluster-render';
@@ -286,7 +287,7 @@ const MAP_ETA_PILL_BASE = { x: 364, y: 422, w: 360, h: 44 };
 const CLUSTER_LAYER_NAMES = ['below_speed', 'gear_d', 'brake_rail', 'corner_left', 'corner_right'];
 const PANEL_ALL_LAYERS = [
     'below_speed', 'gear_d', 'gear_badge', 'cabin_temp', 'brake_rail', 'corner_left', 'corner_right',
-    'hv_soc_gauge', 'right_widget', 'speed', 'guidance_turn_card', 'eta_pill', 'cluster_cid_lane', 'amap_speed_limit',
+    'hv_soc_gauge', 'right_widget', 'speed', 'guidance_turn_card', 'eta_pill', 'cluster_cid_lane', 'amap_speed_limit', 'trip_summary',
 ];
 const MAP_LAYER_NAMES = ['map_speed', 'map_left', 'map_right'];
 const MAP_NAV_LAYER_NAMES = ['map_turn_card', 'map_eta_pill'];
@@ -1212,6 +1213,7 @@ class OverlayRenderer {
         this.lastAmapSpeedLimitKey = '';
         this._lastTrafficColor = '';
         this._greenFlashUntilMs = 0;
+        this._overspeedLevel = 0;
         this.lastEtaPillKey = '';
         this.lastSpeedKey = '';
         this._turnCardHold = null;
@@ -2010,6 +2012,23 @@ class OverlayRenderer {
         const hudCalibActive = Boolean(model.hudCalibActive);
         const hudReplayActive = Boolean(model.hudReplayActive);
         const hudPauseInSport = Boolean(s.hudPauseInSport === true && t.driveMode === 'sport' && !hudCalibActive && !hudReplayActive);
+        // Scene-aware HUD auto-collapse: hide the map at low speed (default) or the whole HUD overlay set when
+        // creeping / parked in P; BC long-press can also toggle a session-wide manual HUD hide.
+        const hudAutoHideMode = (s.hudAutoHide === 'off' || s.hudAutoHide === 'all_low' || s.hudAutoHide === 'all_park') ? s.hudAutoHide : 'map_low';
+        const hudSpeedNow = (typeof t.speedKmh === 'number' && isFinite(t.speedKmh)) ? t.speedKmh : null;
+        const hudAutoHideSafe = !hudCalibActive && !hudReplayActive && !sleeping && !(model && model.layoutTarget);
+        const hudLowSpeed = Boolean(hudSpeedNow !== null && hudSpeedNow < 15);
+        const hudParkStandstill = Boolean(t.stage === 'P' && (hudSpeedNow === null || hudSpeedNow < 2));
+        const hudManualHidden = Boolean(model.hudManuallyHidden);
+        const tripSummaryObj = (s.tripSummary !== false && model && model.tripSummary && typeof model.tripSummary.distKm === 'number')
+            ? model.tripSummary
+            : null;
+        const hudAutoHideAll = Boolean(hudAutoHideSafe && (
+            hudManualHidden ||
+            (hudAutoHideMode === 'all_low' && hudLowSpeed) ||
+            (hudAutoHideMode === 'all_park' && hudParkStandstill)
+        ));
+        const hudAutoHideMap = Boolean(hudAutoHideSafe && !hudAutoHideAll && hudAutoHideMode === 'map_low' && hudLowSpeed);
         const cidVision = model.cidVision || null;
         const cidLaneObj = (cidVision && cidVision.lane && cidVision.lane.active && cidVision.lane.rgba) ? cidVision.lane : null;
         const candidate = (cidVision && cidVision.junction && cidVision.junction.active && cidVision.junction.rgba) ? cidVision.junction : null;
@@ -2055,6 +2074,9 @@ class OverlayRenderer {
         } else if (hudPauseInSport) {
             hudYieldedToNav = true;
             hudYieldReason = 'sport_mode';
+        } else if (hudAutoHideAll) {
+            hudYieldedToNav = true;
+            hudYieldReason = hudManualHidden ? 'manual_hide' : (hudAutoHideMode === 'all_park' ? 'auto_hide_park' : 'auto_hide_speed');
         } else if (hudNavMode === 'yield_route') {
             hudYieldedToNav = routeOn || wocHudOn;
             hudYieldReason = wocHudOn ? 'waze_hud' : (routeOn ? 'route' : '');
@@ -2072,14 +2094,14 @@ class OverlayRenderer {
             !hudMinimapNav && !hudMinimapAlways && cidJuncObj
         );
         const wantCarplayHudJunc = Boolean(
-            showHud && !hudPauseInSport && !showHudCidJunc && !wocHudOn && (
+            showHud && !hudPauseInSport && !showHudCidJunc && !wocHudOn && !hudAutoHideMap && !tripSummaryObj && (
                 ((hudJunctionMode === 'auto' || hudJunctionMode === 'carplay_only') && Boolean(hn && hn.junctionTrigger)) ||
                 (hudMinimapNav && routeOn) ||
                 hudMinimapAlways
             )
         );
         const hudJunctionActive = showHudCidJunc || wantCarplayHudJunc;
-        const hudSplit2A = Boolean(s.hudLayoutV2 === 'split_2a' && wantCarplayHudJunc && !showHudCidJunc);
+        const hudSplit2A = Boolean(s.hudLayoutV2 === 'split_2a' && (wantCarplayHudJunc || hudAutoHideMap) && !showHudCidJunc);
         const hudMapSizeMode = s.hudMapSize || 'xlarge';
         const hudMinimalMode = s.customMinimalCluster === true;
         const amapVisionActive = Boolean(cidVision && cidVision.app === 'amap');
@@ -2454,6 +2476,25 @@ class OverlayRenderer {
             ? cidVision.speedLimit
             : null;
 
+        // Driving assist verdicts: dynamic overspeed, traffic-light passability, destination remaining range.
+        const overspeedObj = (s.overspeedAlert !== false)
+            ? evaluateOverspeed(t.speedKmh, amapLimitObj ? amapLimitObj.limitKmh : null, this._overspeedLevel)
+            : { active: false, level: 0, overKmh: 0, limitKmh: null, warnKmh: 0, severeKmh: 0 };
+        this._overspeedLevel = overspeedObj.level;
+        const trafficAdvice = (s.trafficLightAdvice !== false && tlObj) ? evaluateTrafficLightAdvice({
+            color: tlObj.color,
+            seconds: tlObj.seconds,
+            distM: turnDistMeters !== null ? turnDistMeters : (hn && typeof hn.junctionDistMeters === 'number' ? hn.junctionDistMeters : null),
+            speedKmh: t.speedKmh,
+        }) : null;
+        const destEnergy = (s.destEnergyEstimate !== false && routeOn && hn && hn.eta) ? evaluateDestEnergy({
+            remainMeters: hn.eta.remainMeters,
+            frangeKm: t.frangeKm,
+            erangeKm: t.erangeKm,
+            soc: t.soc,
+            vehicleType: profile && profile.vehicleType,
+        }) : null;
+
         let turnCardGuide = null;
         if (!routeOn || !clusterTurnCardEnabled || !allowClusterNavCards) {
             this._turnCardHold = null;
@@ -2702,9 +2743,10 @@ class OverlayRenderer {
                 const slRect = { x: 616 + cx, y: 326 + cy, w: 50, h: 50 };
                 const lSl = this._ensureOrLocal('amap_speed_limit', Object.assign({ target: 'panel', visible: true, z: 16 }, slRect));
                 const overLimit = typeof t.speedKmh === 'number' && isFinite(t.speedKmh) && t.speedKmh > (amapLimitObj.limitKmh + 2);
-                const slk = amapLimitObj.limitKmh + '|' + (overLimit ? 1 : 0);
+                const slLevel = (s.overspeedAlert !== false) ? overspeedObj.level : (overLimit ? 2 : 0);
+                const slk = amapLimitObj.limitKmh + '|' + (overLimit ? 1 : 0) + '|' + slLevel;
                 if (slk !== this.lastAmapSpeedLimitKey || (this.cr && !lSl.prevBuf)) {
-                    this._paintAmapSpeedLimitBadge(lSl.cv, amapLimitObj.limitKmh, overLimit);
+                    this._paintAmapSpeedLimitBadge(lSl.cv, amapLimitObj.limitKmh, overLimit, slLevel);
                     this.lastAmapSpeedLimitKey = slk;
                 }
                 this._setVisible('amap_speed_limit', true);
@@ -2742,9 +2784,10 @@ class OverlayRenderer {
                     const lEp = this._ensureOrLocal('eta_pill', Object.assign({ target: 'panel', visible: true, z: 14 }, epRect));
                     const remMinKey = typeof clusterEtaObj.remainSec === 'number' ? Math.round(clusterEtaObj.remainSec / 60) : -1;
                     const remKmKey = typeof clusterEtaObj.remainMeters === 'number' ? Math.round(clusterEtaObj.remainMeters / 100) : -1;
-                    const epKey = [clusterEtaObj.text || '', remMinKey, remKmKey, units.distUnit, etaPillPlate, epRect.w, epRect.h, getLanguage()].join('|');
+                    const destSig = (destEnergy && destEnergy.active) ? (destEnergy.level + ':' + destEnergy.arriveKm + ':' + destEnergy.arriveSocPct + ':' + destEnergy.type) : '';
+                    const epKey = [clusterEtaObj.text || '', remMinKey, remKmKey, units.distUnit, etaPillPlate, epRect.w, epRect.h, getLanguage(), destSig].join('|');
                     if (epKey !== lEp._renderedKey || (this.cr && !lEp.prevBuf)) {
-                        this._paintClusterEtaPill(lEp.cv, clusterEtaObj, units, etaPillPlate, etaPillScale);
+                        this._paintClusterEtaPill(lEp.cv, clusterEtaObj, units, etaPillPlate, etaPillScale, destEnergy);
                         lEp._renderedKey = epKey;
                     }
                     this._setVisible('eta_pill', true);
@@ -2753,6 +2796,21 @@ class OverlayRenderer {
             }
             if (!showPanelEtaPill) {
                 this._setVisible('eta_pill', false);
+            }
+
+            // 1a5. Per-trip summary card (shown for 15s after parking, or previewed from the custom menu)
+            if (tripSummaryObj) {
+                const tsRect = { x: clamp(TURN_CARD_BASE.x + cx, 720, 1220), y: clamp(TURN_CARD_BASE.y + cy, 14, 40), w: TURN_CARD_BASE.w, h: 132 };
+                const lTs = this._ensureOrLocal('trip_summary', Object.assign({ target: 'panel', visible: true, z: 18 }, tsRect));
+                const tsKey = this._tripSummaryKey(tripSummaryObj, units);
+                if (tsKey !== lTs._renderedKey || (this.cr && !lTs.prevBuf)) {
+                    this._paintTripSummary(lTs.cv, tripSummaryObj, units, false);
+                    lTs._renderedKey = tsKey;
+                }
+                this._setVisible('trip_summary', true);
+                this._upload('trip_summary');
+            } else {
+                this._setVisible('trip_summary', false);
             }
 
             // 1b. Zone 2: Shift Position — freely movable gear_badge in below_speed mode, or GEAR_WIN-safe next_to_d
@@ -3212,6 +3270,13 @@ class OverlayRenderer {
         this.lastSummary.hudLaneRect = showAnyHudLane ? hudLaneRect : null;
         this.lastSummary.hudJunctionMode = hudJunctionMode;
         this.lastSummary.hudNavMode = hudNavMode;
+        this.lastSummary.hudAutoHideMap = hudAutoHideMap;
+        this.lastSummary.hudAutoHideAll = hudAutoHideAll;
+        this.lastSummary.hudManualHidden = hudManualHidden;
+        this.lastSummary.overspeedLevel = overspeedObj.level;
+        this.lastSummary.trafficAdviceState = (trafficAdvice && trafficAdvice.active) ? (trafficAdvice.state + ':' + trafficAdvice.reason) : '';
+        this.lastSummary.destEnergyLevel = (destEnergy && destEnergy.active) ? destEnergy.level : '';
+        this.lastSummary.tripSummaryVisible = Boolean(tripSummaryObj);
         // 2a2. HUD FULL-WIDTH ROAD + HIGHWAY EXIT BADGE BANNER (544x38; tucks snugly above active right card in Reduced-Height when left telemetry is off)
         const roadX = clamp(HUD_ROAD_BASE.x + hx, 120, 680 - HUD_ROAD_W);
         const roadY = isReducedHud && !showHudMain ? clamp(navY - HUD_ROAD_H - 2, 92, 200) : hudTopY;
@@ -3353,23 +3418,53 @@ class OverlayRenderer {
             this._setVisible('hud_cid_lane', false);
         }
 
-        // 2e2. HUD QUIET TRAFFIC-LIGHT COUNTDOWN & AMAP SYNCED SPEED LIMIT (strictly y<=200 above 5AU ACC)
-        const showHudTrafficInfo = Boolean(showHud && !hudPauseInSport && !wocHudOn && (tlObj || amapLimitObj));
+        // 2e2. HUD QUIET TRAFFIC-LIGHT COUNTDOWN, PASSABILITY VERDICT, AMAP SYNCED SPEED LIMIT,
+        // DYNAMIC OVERSPEED ALERT & DESTINATION REMAINING RANGE (strictly y<=200 above 5AU ACC)
+        const showHudTrafficInfo = Boolean(showHud && !hudPauseInSport && !wocHudOn && (tlObj || amapLimitObj || destEnergy));
         if (showHudTrafficInfo) {
-            const tiRect = { x: clamp(128 + hx, 120, 224), y: clamp(174 + hy, 170, 174), w: 172, h: 26 };
+            const tiRect = { x: clamp(128 + hx, 120, 244), y: clamp(174 + hy, 170, 174), w: 244, h: 26 };
             const lTi = this._ensureOrLocal('hud_traffic_info', Object.assign({
                 target: 'hud', klass: 'overlay', contend: false, visible: true, z: 15,
             }, tiRect));
             const overLim = Boolean(amapLimitObj && typeof t.speedKmh === 'number' && isFinite(t.speedKmh) && t.speedKmh > amapLimitObj.limitKmh + 2);
-            const tik = [tlObj ? (tlObj.color + ':' + tlObj.seconds) : '', amapLimitObj ? (amapLimitObj.limitKmh + ':' + (overLim ? 1 : 0)) : ''].join('|');
+            const adviceLabel = trafficAdviceLabel(trafficAdvice, getLanguage());
+            const criticalPulse = Boolean((overspeedObj && overspeedObj.level >= 2) ||
+                (trafficAdvice && trafficAdvice.active && trafficAdvice.tone === 'red'));
+            const pulsePhase = criticalPulse ? (Math.floor(now / 350) % 2) : 0;
+            const destSigT = (destEnergy && destEnergy.active) ? (destEnergy.level + ':' + destEnergy.arriveKm + ':' + destEnergy.type) : '';
+            const tik = [
+                tlObj ? (tlObj.color + ':' + tlObj.seconds) : '',
+                amapLimitObj ? (amapLimitObj.limitKmh + ':' + (overLim ? 1 : 0) + ':' + overspeedObj.level) : '',
+                adviceLabel + ':' + (trafficAdvice ? trafficAdvice.tone + trafficAdvice.state : ''),
+                destSigT,
+                getLanguage(),
+                pulsePhase,
+            ].join('|');
             if (tik !== this.lastHudTrafficKey || !lTi.prevBuf) {
-                this._paintHudTrafficInfo(lTi.cv, tlObj, amapLimitObj, overLim);
+                this._paintHudTrafficInfo(lTi.cv, tlObj, amapLimitObj, overLim, trafficAdvice, adviceLabel, overspeedObj, destEnergy, units, pulsePhase);
                 this.lastHudTrafficKey = tik;
             }
             this._setVisible('hud_traffic_info', true);
             this._upload('hud_traffic_info');
         } else {
             this._setVisible('hud_traffic_info', false);
+        }
+
+        // 2e3. HUD PER-TRIP SUMMARY CARD (same data as cluster top card; parked / preview only)
+        if (showHud && tripSummaryObj) {
+            const htsRect = { x: 376, y: 100, w: 304, h: 192 };
+            const lHts = this._ensureOrLocal('hud_trip_summary', Object.assign({
+                target: 'hud', klass: 'overlay', contend: false, visible: true, z: 16,
+            }, htsRect));
+            const htsKey = this._tripSummaryKey(tripSummaryObj, units) + '|hud';
+            if (htsKey !== lHts._renderedKey || !lHts.prevBuf) {
+                this._paintTripSummary(lHts.cv, tripSummaryObj, units, true);
+                lHts._renderedKey = htsKey;
+            }
+            this._setVisible('hud_trip_summary', true);
+            this._upload('hud_trip_summary');
+        } else {
+            this._setVisible('hud_trip_summary', false);
         }
 
         // 2f. 30s IN-CAR HUD ALIGNMENT CROSSHAIR OVERLAY
@@ -3496,9 +3591,10 @@ class OverlayRenderer {
                 });
                 const remMinKey = typeof clusterEtaObj.remainSec === 'number' ? Math.round(clusterEtaObj.remainSec / 60) : -1;
                 const remKmKey = typeof clusterEtaObj.remainMeters === 'number' ? Math.round(clusterEtaObj.remainMeters / 100) : -1;
-                const mepk = [clusterEtaObj.text || '', remMinKey, remKmKey, units.distUnit, etaPillPlate, epW, epH, getLanguage()].join('|');
+                const destSig2 = (destEnergy && destEnergy.active) ? (destEnergy.level + ':' + destEnergy.arriveKm + ':' + destEnergy.arriveSocPct + ':' + destEnergy.type) : '';
+                const mepk = [clusterEtaObj.text || '', remMinKey, remKmKey, units.distUnit, etaPillPlate, epW, epH, getLanguage(), destSig2].join('|');
                 if (mepk !== lMep._renderedKey || (this.cr && !lMep.prevBuf)) {
-                    this._paintClusterEtaPill(lMep.cv, clusterEtaObj, units, etaPillPlate, etaPillScale);
+                    this._paintClusterEtaPill(lMep.cv, clusterEtaObj, units, etaPillPlate, etaPillScale, destEnergy);
                     lMep._renderedKey = mepk;
                 }
                 this._setVisible('map_eta_pill', true);
@@ -5589,45 +5685,213 @@ class OverlayRenderer {
         return true;
     }
 
-    _paintAmapSpeedLimitBadge(cv, limitKmh, overLimit) {
+    _tripSummaryKey(trip, units) {
+        const u = units || {};
+        return [
+            trip.distKm, trip.durationSec, trip.avgSpeedKmh, trip.maxSpeedKmh,
+            trip.fuelL, trip.fuelL100, trip.evKwh, trip.evKmPerKwh,
+            u.distUnit || '', u.fuelEffUnit || '', u.evEffUnit || '', getLanguage(),
+        ].join('|');
+    }
+
+    _paintTripSummary(cv, trip, units, hudMode) {
+        cv.clear(COL.clear);
+        if (!trip) return false;
+        const lang = getLanguage();
+        const isZh = lang === 'zh-CN' || lang === 'zh-TW';
+        const isTw = lang === 'zh-TW';
+        const u = units || {};
+        const isMi = u.distUnit === 'mi';
+        const w = cv.w, h = cv.h;
+        const pad = hudMode ? 16 : 18;
+        // Glassy dark card with warm amber accent for completed trips.
+        cv.roundRect(0, 0, w, h, 14, [12, 17, 26, 232]);
+        cv.strokeRoundRect(0, 0, w, h, 14, 1.6, [86, 126, 176, 185]);
+        cv.fillRect(pad, hudMode ? 42 : 36, w - pad * 2, 1, [70, 104, 148, 150]);
+
+        const title = isTw ? '\u672c\u6bb5\u884c\u7a0b' : (isZh ? '\u672c\u6bb5\u884c\u7a0b' : 'TRIP SUMMARY');
+        const distKm = Math.max(0, Number(trip.distKm) || 0);
+        const dVal = isMi ? distKm * 0.621371 : distKm;
+        const distStr = (dVal >= 100 ? dVal.toFixed(0) : (dVal >= 10 ? dVal.toFixed(1) : dVal.toFixed(2))) + (isMi ? ' mi' : ' km');
+        const totalMin = Math.max(1, Math.round((Number(trip.durationSec) || 0) / 60));
+        let durStr;
+        if (totalMin >= 60) {
+            const hh = Math.floor(totalMin / 60);
+            const mm = totalMin % 60;
+            durStr = isZh ? (hh + (isTw ? '\u5c0f\u6642' : '\u5c0f\u65f6') + (mm > 0 ? (mm + (isTw ? '\u5206\u9418' : '\u5206\u949f')) : ''))
+                : (hh + 'h' + (mm > 0 ? (' ' + mm + 'm') : ''));
+        } else {
+            durStr = isZh ? (totalMin + (isTw ? '\u5206\u9418' : '\u5206\u949f')) : (totalMin + ' min');
+        }
+        const avgKmh = Number(trip.avgSpeedKmh) || 0;
+        const avgStr = isMi ? (Math.round(avgKmh * 0.621371) + ' mph') : (Math.round(avgKmh) + ' km/h');
+
+        let consStr = '';
+        if (typeof trip.fuelL100 === 'number' && isFinite(trip.fuelL100) && trip.fuelL100 > 0) {
+            if (u.fuelEffUnit === 'mpg_us') consStr = (235.214 / trip.fuelL100).toFixed(1) + ' MPG';
+            else if (u.fuelEffUnit === 'mpg_uk') consStr = (282.481 / trip.fuelL100).toFixed(1) + ' MPG UK';
+            else if (u.fuelEffUnit === 'km_l') consStr = (100 / trip.fuelL100).toFixed(1) + ' km/L';
+            else consStr = trip.fuelL100.toFixed(1) + ' L/100km';
+        } else if (typeof trip.evKmPerKwh === 'number' && isFinite(trip.evKmPerKwh) && trip.evKmPerKwh > 0) {
+            if (u.evEffUnit === 'mi_kwh') consStr = (trip.evKmPerKwh * 0.621371).toFixed(1) + ' mi/kWh';
+            else if (u.evEffUnit === 'kwh_100km') consStr = (100 / trip.evKmPerKwh).toFixed(1) + ' kWh/100km';
+            else consStr = trip.evKmPerKwh.toFixed(1) + ' km/kWh';
+        }
+        let amtStr = '';
+        if (typeof trip.fuelL === 'number' && trip.fuelL > 0.001) amtStr = trip.fuelL.toFixed(2) + ' L';
+        else if (typeof trip.evKwh === 'number' && trip.evKwh > 0.001) amtStr = trip.evKwh.toFixed(1) + ' kWh';
+
+        const t0 = trip.startedAt ? new Date(trip.startedAt) : null;
+        const t1 = trip.endedAt ? new Date(trip.endedAt) : null;
+        const hhmm = (d) => (d ? (('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2)) : '');
+        const span = (t0 && t1) ? (hhmm(t0) + ' - ' + hhmm(t1)) : '';
+
+        if (!hudMode) {
+            // 400 x 132 cluster card
+            drawTextClean(cv, title, pad, 27, 17, '#ffb347', { font: 'bold', align: 'left' });
+            if (span) drawTextClean(cv, span, w - pad, 26, 13, '#9ec5eb', { font: 'regular', align: 'right' });
+            drawTextClean(cv, distStr, pad, 78, 34, COL.white, { font: 'bold', align: 'left' });
+            drawTextClean(cv, durStr, w - pad, 76, 23, '#5bc8ff', { font: 'bold', align: 'right' });
+            const line3 = [avgStr, consStr, amtStr].filter(Boolean).join('  \u00b7  ');
+            drawTextClean(cv, line3, pad, 112, 16, '#d5deea', { font: 'bold', align: 'left' });
+        } else {
+            // 304 x 192 HUD card
+            drawTextClean(cv, title, pad, 27, 16, '#ffb347', { font: 'bold', align: 'left' });
+            if (span) drawTextClean(cv, span, w - pad, 26, 12, '#9ec5eb', { font: 'regular', align: 'right' });
+            drawTextClean(cv, distStr, pad, 86, 40, COL.white, { font: 'bold', align: 'left' });
+            drawTextClean(cv, durStr, w - pad, 84, 22, '#5bc8ff', { font: 'bold', align: 'right' });
+            drawTextClean(cv, avgStr, pad, 126, 17, '#d5deea', { font: 'bold', align: 'left' });
+            if (consStr) drawTextClean(cv, consStr, w - pad, 126, 17, '#d5deea', { font: 'bold', align: 'right' });
+            if (amtStr) {
+                const amtLabel = typeof trip.fuelL === 'number' && trip.fuelL > 0.001
+                    ? (isZh ? (isTw ? '\u6cb9\u8017 ' : '\u6cb9\u8017 ') : 'FUEL ')
+                    : (isZh ? (isTw ? '\u7e3d\u80fd\u8017 ' : '\u603b\u80fd\u8017 ') : 'ENERGY ');
+                drawTextClean(cv, amtLabel + amtStr, pad, 164, 17, '#9ec5eb', { font: 'bold', align: 'left' });
+            }
+        }
+        return true;
+    }
+
+    _paintAmapSpeedLimitBadge(cv, limitKmh, overLimit, level) {
         cv.clear(COL.clear);
         const cx = Math.round(cv.w / 2);
         const cy = Math.round(cv.h / 2);
         const r = Math.min(cx, cy) - 2;
-        cv.circle(cx, cy, r, overLimit ? [255, 59, 48, 255] : [229, 57, 53, 245]);
-        cv.circle(cx, cy, Math.max(8, r - 5), overLimit ? [255, 232, 232, 255] : [245, 248, 252, 250]);
+        const lvl = typeof level === 'number' ? level : (overLimit ? 2 : 0);
+        const ring = lvl >= 2 ? [255, 59, 48, 255] : (lvl === 1 ? [255, 179, 71, 255] : [229, 57, 53, 245]);
+        const inner = lvl >= 2 ? [255, 232, 232, 255] : (lvl === 1 ? [255, 243, 222, 255] : [245, 248, 252, 250]);
+        cv.circle(cx, cy, r, ring);
+        cv.circle(cx, cy, Math.max(8, r - 5), inner);
         const txt = String(limitKmh);
         const sz = txt.length >= 3 ? 17 : 21;
         drawTextClean(cv, txt, cx, Math.round(cy + sz * 0.36), sz, '#0b0e14', { font: 'bold', align: 'center' });
     }
 
-    _paintHudTrafficInfo(cv, tlObj, limitObj, overLimit) {
+    _paintHudTrafficInfo(cv, tlObj, limitObj, overLimit, advice, adviceLabel, overspeed, destEnergy, units, pulsePhase) {
         cv.clear(COL.clear);
-        let curX = 2;
+        const lang = getLanguage();
+        const isZh = lang === 'zh-CN' || lang === 'zh-TW';
+        const isTw = lang === 'zh-TW';
+        const h = 22;
+        const y = 2;
+        const fs = 14;
+        const gap = 5;
+        const chips = [];
+
         if (tlObj) {
             const isRed = tlObj.color === 'red';
             const isGreen = tlObj.color === 'green';
             const dotCol = isRed ? [255, 77, 79, 255] : (isGreen ? [52, 232, 158, 255] : [255, 179, 71, 255]);
             const txtCol = isRed ? '#ffd6d6' : (isGreen ? '#c6fced' : '#ffe8c2');
             const label = tlObj.seconds > 0 ? (String(tlObj.seconds) + 's') : (isGreen ? 'GO' : '--');
-            const pillW = Math.min(76, 26 + cv.textWidth(label, 16, { font: 'bold' }));
-            cv.roundRect(curX, 2, pillW, 22, 11, [16, 22, 32, 170]);
-            cv.strokeRoundRect(curX, 2, pillW, 22, 11, 1, dotCol);
-            cv.circle(curX + 11, 13, 4.5, dotCol);
-            drawTextClean(cv, label, curX + 20, 18, 15, txtCol, { font: 'bold', align: 'left' });
-            curX += pillW + 6;
+            const w = Math.min(72, 24 + cv.textWidth(label, 15, { font: 'bold' }));
+            chips.push({ kind: 'light', w: w, dotCol: dotCol, txtCol: txtCol, label: label, fs: 15 });
         }
-        if (limitObj && curX + 46 <= cv.w) {
+        if (advice && advice.active && adviceLabel) {
+            const toneCol = advice.tone === 'green' ? [52, 232, 158, 255]
+                : (advice.tone === 'amber' ? [255, 179, 71, 255] : [255, 77, 79, 255]);
+            const toneTxt = advice.tone === 'green' ? '#c6fced' : (advice.tone === 'amber' ? '#ffe8c2' : '#ffd6d6');
+            const w = Math.min(92, 14 + cv.textWidth(adviceLabel, fs, { font: 'bold' }));
+            chips.push({ kind: 'advice', w: w, toneCol: toneCol, txtCol: toneTxt, label: adviceLabel, fs: fs });
+        }
+        if (limitObj) {
             const lTxt = String(limitObj.limitKmh);
-            const ringCol = overLimit ? [255, 59, 48, 255] : [229, 57, 53, 240];
-            const lw = Math.min(cv.w - curX - 2, 28 + cv.textWidth(lTxt, 15, { font: 'bold' }));
-            cv.roundRect(curX, 2, lw, 22, 11, [20, 24, 32, 175]);
-            cv.strokeRoundRect(curX, 2, lw, 22, 11, 1.5, ringCol);
-            drawTextClean(cv, lTxt, Math.round(curX + lw / 2), 18, 15, overLimit ? '#ff7875' : '#f4f8ff', { font: 'bold', align: 'center' });
+            const w = Math.min(48, 20 + cv.textWidth(lTxt, fs + 1, { font: 'bold' }));
+            const lvl = overspeed && overspeed.limitKmh === limitObj.limitKmh ? overspeed.level : (overLimit ? 2 : 0);
+            chips.push({ kind: 'limit', w: w, label: lTxt, fs: fs + 1, level: lvl, pulse: pulsePhase });
+        }
+        if (overspeed && overspeed.active) {
+            const oTxt = isZh ? (overspeed.level >= 2 ? '超速 ' : '超速')
+                : (overspeed.level >= 2 ? ('OVER +' + Math.round(overspeed.overKmh)) : 'OVER');
+            const w = Math.min(76, 12 + cv.textWidth(oTxt, fs, { font: 'bold' }));
+            chips.push({ kind: 'over', w: w, label: oTxt, fs: fs, level: overspeed.level });
+        }
+        if (destEnergy && destEnergy.active) {
+            const mi = Boolean(units && units.distUnit === 'mi');
+            const fmtKm = (km) => {
+                const v = km < 0 ? 0 : km;
+                const disp = mi ? v * 0.621371 : v;
+                return (disp >= 10 ? disp.toFixed(0) : disp.toFixed(1)) + (mi ? 'mi' : 'km');
+            };
+            let dTxt = '';
+            let dCol = '#c6fced';
+            let dBorder = [52, 232, 158, 255];
+            if (destEnergy.level === 'short') {
+                const shortTxt = fmtKm(destEnergy.shortKm);
+                dTxt = isZh ? ('差 ' + shortTxt) : ('-' + shortTxt);
+                dCol = '#ffd6d6'; dBorder = [255, 77, 79, 255];
+            } else {
+                const tail = fmtKm(destEnergy.arriveKm) + ((destEnergy.type === 'ev' && destEnergy.arriveSocPct !== null) ? (' ' + destEnergy.arriveSocPct + '%') : '');
+                dTxt = isZh ? ((isTw ? '餘 ' : '余 ') + tail) : ('LEFT ' + tail);
+                if (destEnergy.level === 'tight') { dCol = '#ffe8c2'; dBorder = [255, 179, 71, 255]; }
+            }
+            const w = Math.min(96, 12 + cv.textWidth(dTxt, fs, { font: 'bold' }));
+            chips.push({ kind: 'dest', w: w, label: dTxt, fs: fs, txtCol: dCol, borderCol: dBorder });
+        }
+
+        // Fit left-to-right; drop optional chips (dest first, then overspeed) when width is tight.
+        const total = () => chips.reduce((acc, c, i) => acc + c.w + (i ? gap : 0), 0);
+        const maxW = cv.w - 4;
+        for (const dropKind of ['dest', 'over']) {
+            if (total() <= maxW) break;
+            const di = chips.findIndex((c) => c.kind === dropKind);
+            if (di >= 0) chips.splice(di, 1);
+        }
+        let curX = 2;
+        for (const c of chips) {
+            if (curX + c.w > maxW + 2) break;
+            if (c.kind === 'light') {
+                cv.roundRect(curX, y, c.w, h, 11, [16, 22, 32, 175]);
+                cv.strokeRoundRect(curX, y, c.w, h, 11, 1, c.dotCol);
+                cv.circle(curX + 10, y + h / 2, 4.2, c.dotCol);
+                drawTextClean(cv, c.label, curX + 19, y + 16, c.fs, c.txtCol, { font: 'bold', align: 'left' });
+            } else if (c.kind === 'advice') {
+                cv.roundRect(curX, y, c.w, h, 11, [12, 18, 26, 190]);
+                cv.strokeRoundRect(curX, y, c.w, h, 11, 1.4, c.toneCol);
+                drawTextClean(cv, c.label, Math.round(curX + c.w / 2), y + 16, c.fs, c.txtCol, { font: 'bold', align: 'center' });
+            } else if (c.kind === 'limit') {
+                const lvl = c.level || 0;
+                const ring = lvl >= 2 ? [255, 59, 48, 255] : (lvl === 1 ? [255, 179, 71, 255] : [229, 57, 53, 240]);
+                const bg = (lvl >= 2 && c.pulse) ? [150, 24, 24, 225] : (lvl >= 1 ? [40, 28, 12, 195] : [20, 24, 32, 175]);
+                const txtCol = lvl >= 2 ? '#ffd6d6' : (lvl === 1 ? '#ffd08a' : '#f4f8ff');
+                cv.roundRect(curX, y, c.w, h, 11, bg);
+                cv.strokeRoundRect(curX, y, c.w, h, 11, 1.5, ring);
+                drawTextClean(cv, c.label, Math.round(curX + c.w / 2), y + 16, c.fs, txtCol, { font: 'bold', align: 'center' });
+            } else if (c.kind === 'over') {
+                const sev = c.level >= 2;
+                const bg = sev ? ((pulsePhase || !isZh) ? [229, 57, 53, 235] : [160, 32, 32, 235]) : [255, 179, 71, 225];
+                cv.roundRect(curX, y, c.w, h, 11, bg);
+                drawTextClean(cv, c.label, Math.round(curX + c.w / 2), y + 16, c.fs, sev ? '#ffffff' : '#1a1206', { font: 'bold', align: 'center' });
+            } else if (c.kind === 'dest') {
+                cv.roundRect(curX, y, c.w, h, 11, [14, 20, 28, 185]);
+                cv.strokeRoundRect(curX, y, c.w, h, 11, 1.2, c.borderCol);
+                drawTextClean(cv, c.label, Math.round(curX + c.w / 2), y + 16, c.fs, c.txtCol, { font: 'bold', align: 'center' });
+            }
+            curX += c.w + gap;
         }
     }
 
-    _paintClusterEtaPill(cv, eta, units, plateOpt, scaleOpt) {
+    _paintClusterEtaPill(cv, eta, units, plateOpt, scaleOpt, destEnergy) {
         cv.clear(COL.clear);
         if (!eta || (!eta.text && typeof eta.remainMeters !== 'number')) return false;
 
@@ -5669,21 +5933,51 @@ class OverlayRenderer {
                 parts.push(Math.round(eta.remainMeters) + ' m');
             }
         }
+        // Destination remaining-range estimate (uses the live dash range, not a guessed tank size).
+        let destSeg = '';
+        let destCol = '#34e89e';
+        if (destEnergy && destEnergy.active) {
+            const mi = Boolean(units && units.distUnit === 'mi');
+            const fmtKm = (km) => {
+                const v = km < 0 ? 0 : km;
+                const disp = mi ? v * 0.621371 : v;
+                return (disp >= 10 ? disp.toFixed(0) : disp.toFixed(1)) + (mi ? ' mi' : ' km');
+            };
+            if (destEnergy.level === 'short') {
+                destSeg = isTw ? ('\u7e8c\u822a\u4e0d\u8db3 \u5dee ' + fmtKm(destEnergy.shortKm))
+                    : (isZh ? ('\u7eed\u822a\u4e0d\u8db3 \u5dee ' + fmtKm(destEnergy.shortKm)) : ('SHORT ' + fmtKm(destEnergy.shortKm)));
+                destCol = '#ff6b6b';
+            } else {
+                const socPart = (destEnergy.type === 'ev' && destEnergy.arriveSocPct !== null) ? (' ' + destEnergy.arriveSocPct + '%') : '';
+                const tail = fmtKm(destEnergy.arriveKm) + socPart;
+                destSeg = isTw ? ('\u5230\u9054\u9918 ' + tail) : (isZh ? ('\u5230\u8fbe\u4f59 ' + tail) : ('LEFT ' + tail));
+                destCol = destEnergy.level === 'tight' ? '#ffb347' : '#34e89e';
+            }
+        }
         const tailStr = parts.length ? ((etaPrefix ? '  |  ' : '') + parts.join('  |  ')) : '';
-        const rawFull = etaPrefix + tailStr;
+        const rawFull = etaPrefix + tailStr + (destSeg ? ('  |  ' + destSeg) : '');
         if (!rawFull) return false;
 
-        const etaSizes = [22, 20, 18, 16].map((v) => Math.max(12, Math.round(v * sc)));
+        const etaSizes = [22, 20, 18, 16, 14].map((v) => Math.max(12, Math.round(v * sc)));
         const fit = fitTextLine(cv, rawFull, Math.max(80, cv.w - Math.round(28 * sc)), etaSizes, 'bold');
         const baseY = Math.round(cv.h / 2 + fit.size * 0.35);
-        if (etaPrefix && fit.text.indexOf(etaPrefix) === 0) {
-            const fullW = cv.textWidth(fit.text, fit.size, { font: 'bold' });
-            const startX = Math.max(10, Math.round((cv.w - fullW) / 2));
-            const pw = drawTxt(cv, etaPrefix, startX, baseY, fit.size, '#5bc8ff', { font: 'bold', align: 'left' });
-            const rem = fit.text.slice(etaPrefix.length);
-            if (rem) drawTxt(cv, rem, startX + pw, baseY, fit.size, COL.white, { font: 'bold', align: 'left' });
-        } else {
-            drawTxt(cv, fit.text, Math.round(cv.w / 2), baseY, fit.size, COL.white, { font: 'bold', align: 'center' });
+        const fullW = cv.textWidth(fit.text, fit.size, { font: 'bold' });
+        const startX = Math.max(10, Math.round((cv.w - fullW) / 2));
+        let rem = fit.text;
+        let curX = startX;
+        let coloredPrefix = false;
+        if (etaPrefix && rem.indexOf(etaPrefix) === 0) {
+            curX += drawTxt(cv, etaPrefix, curX, baseY, fit.size, '#5bc8ff', { font: 'bold', align: 'left' });
+            rem = rem.slice(etaPrefix.length);
+            coloredPrefix = true;
+        }
+        if (destSeg && rem.length > destSeg.length && rem.slice(rem.length - destSeg.length) === destSeg) {
+            const mid = rem.slice(0, rem.length - destSeg.length);
+            if (mid) curX += drawTxt(cv, mid, curX, baseY, fit.size, COL.white, { font: 'bold', align: 'left' });
+            drawTxt(cv, destSeg, curX, baseY, fit.size, destCol, { font: 'bold', align: 'left' });
+        } else if (rem) {
+            if (coloredPrefix) drawTxt(cv, rem, curX, baseY, fit.size, COL.white, { font: 'bold', align: 'left' });
+            else drawTxt(cv, rem, Math.round(cv.w / 2), baseY, fit.size, COL.white, { font: 'bold', align: 'center' });
         }
         return true;
     }
@@ -5726,6 +6020,7 @@ class OverlayRenderer {
         this.lastAmapSpeedLimitKey = '';
         this._lastTrafficColor = '';
         this._greenFlashUntilMs = 0;
+        this._overspeedLevel = 0;
         this.lastEtaPillKey = '';
         this.lastSpeedKey = '';
         this._turnCardHold = null;

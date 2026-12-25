@@ -653,6 +653,7 @@ class MediaTracker {
         this.bcStep = 0;
         this.pageIndex = 0;
         this.bcClicks = 0;
+        this.bcLongPresses = 0;
         this.lastBcAt = 0;
         this.lastBcSource = '';
         this.onBcClick = typeof o.onBcClick === 'function' ? o.onBcClick : null;
@@ -2833,12 +2834,19 @@ class MediaTracker {
             }
             return false;
         }
-        // BC bit (0x40) released: short tap (<= 1200ms) counts as BC click; long press (> 1200ms trip reset) ignored
+        // BC bit (0x40) released: short tap (<= 1200ms) counts as BC click; long press (> 1200ms trip reset) is
+        // never counted as a BC page click, but Cockpit+ can use it as a HUD show/hide toggle.
         if (st.bcDown) {
             const heldMs = now - st.downAt;
             st.bcDown = false;
             if (heldMs >= 0 && heldMs <= 1200) {
                 return this.triggerBcClick('stalk_' + chKey, now);
+            }
+            if (heldMs > 1200) {
+                this.bcLongPresses++;
+                if (typeof this.onBcLongPress === 'function') {
+                    try { this.onBcLongPress(heldMs, 'stalk_' + chKey); } catch (e) { /* ignore listener errors */ }
+                }
             }
         }
         return false;
