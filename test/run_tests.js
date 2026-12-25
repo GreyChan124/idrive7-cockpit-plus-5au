@@ -8678,10 +8678,10 @@ function inBox(x, y, box) {
         assert.strictEqual(mg.visible, true, 'offline-changed GPU marquee must reveal once drained');
         rReal.close();
 
-        // 8. app.json must keep default 192 MB budget (no memoryKB override), brakeIndicator default 'off', and synced 0.10.11 / 1.2.26 / 2.9.18 versions
+        // 8. app.json must keep default 192 MB budget (no memoryKB override), brakeIndicator default 'off', and synced 0.10.12 / 1.2.26 / 2.9.18 versions
         const appSpec2 = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
         assert.strictEqual(appSpec2.memoryKB, undefined, 'app.json must NOT set memoryKB override');
-        assert.strictEqual(appSpec2.version, '0.10.11', 'app.json version must be 0.10.11');
+        assert.strictEqual(appSpec2.version, '0.10.12', 'app.json version must be 0.10.12');
         assert.strictEqual(appSpec2.requires['cockpit-fullview'], '1.2.26', 'app.json must require cockpit-fullview 1.2.26');
         assert.strictEqual(appSpec2.requires['waze-on-cluster'], '2.9.18', 'app.json must require waze-on-cluster 2.9.18');
         const smartAlertsItem = appSpec2.settings.find((it) => it && it.key === 'smartAlerts');
@@ -10678,8 +10678,19 @@ function inBox(x, y, box) {
         assert(r.layers.hud_traffic_info && r.layers.hud_traffic_info.visible, 'HUD traffic info row must show verdict/limit/overspeed/dest chips');
         assert(r.layers.hud_traffic_info.cv.d.some((v) => v), 'HUD traffic info chips must contain painted pixels');
         assert(r.layers.eta_pill && r.layers.eta_pill.visible, 'ETA pill visible during nav');
-        assert(r.layers.eta_pill.cv.d.some((v) => v), 'ETA pill must render destination range segment');
-        // Stop mode & switches: disabling overspeed/advice/dest hides them
+        assert(r.layers.eta_pill.rect.h > ETA_PILL_BASE.h, 'ETA pill with destination range must expand to two-line height');
+        const twoLineBottom = r.layers.eta_pill.rect.y + r.layers.eta_pill.rect.h;
+        const epCv = r.layers.eta_pill.cv;
+        const midRow = Math.floor(epCv.h / 2);
+        let topPx = 0, botPx = 0;
+        for (let py = 0; py < epCv.h; py++) {
+            for (let px = 0; px < epCv.w; px++) {
+                const a = epCv.d[(py * epCv.w + px) * 4 + 3];
+                if (a > 0) { if (py < midRow) topPx++; else botPx++; }
+            }
+        }
+        assert(topPx > 40 && botPx > 40, 'two-line ETA pill must render both row 1 (ETA) and row 2 (dest range)');
+        // Stop mode & switches: disabling overspeed/advice/dest hides them and reverts ETA pill to single-line height
         r.render(mkModel({ speed: 30, sl: { active: true, limitKmh: 60 }, tl: { active: true, color: 'green', seconds: 4 } }), baseSettings, at + 500);
         assert.strictEqual(r.lastSummary.overspeedLevel, 0);
         assert.strictEqual(r.lastSummary.trafficAdviceState, 'stop:green_end', '4s green at 100m/30kmh (12s to reach) -> stop');
@@ -10687,6 +10698,12 @@ function inBox(x, y, box) {
         assert.strictEqual(r.lastSummary.overspeedLevel, 0);
         assert.strictEqual(r.lastSummary.trafficAdviceState, '');
         assert.strictEqual(r.lastSummary.destEnergyLevel, '');
+        assert.strictEqual(r.layers.eta_pill.rect.h, ETA_PILL_BASE.h, 'disabling destEnergyEstimate must revert ETA pill to single-line height');
+        assert.strictEqual(twoLineBottom, r.layers.eta_pill.rect.y + r.layers.eta_pill.rect.h, 'two-line ETA pill must preserve bottom edge');
+        // Regression: main.js must expose tripTracker on runtime so STUDIO custom menu never throws ReferenceError
+        const mainSrc = fs.readFileSync(path.join(APP_DIR, 'main.js'), 'utf8');
+        assert(/diagRecorder,\s*\n\s*tripTracker,/.test(mainSrc), 'createBackgroundRuntime must expose tripTracker on runtime state');
+        assert(/const\s*\{[^}]*\btripTracker\b[^}]*\}\s*=\s*runtime;/.test(mainSrc), 'mgu.run start() must destructure tripTracker from runtime');
         // Auto-hide: map_low hides only the HUD map crop below 15 km/h
         r.render(mkModel({ speed: 30, route: true }), baseSettings, at + 1500);
         assert.strictEqual(lastCrop.on, true, '30 km/h keeps HUD map');

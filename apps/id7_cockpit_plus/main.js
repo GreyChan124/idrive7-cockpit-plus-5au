@@ -266,6 +266,7 @@ function isStationaryForDemo(tel) {
         visionClient,
         driverProfiles,
         diagRecorder,
+        tripTracker,
         setOnProfileApplied(fn) { onProfileApplied = fn; },
         setPageVisible(name, shown) { visiblePages[String(name || '')] = Boolean(shown); },
         diagVisible: false,
@@ -687,7 +688,7 @@ mgu.run({
     async start(ctx) {
         const { ui, settings, log } = ctx;
         const runtime = ctx.background || createBackgroundRuntime(ctx);
-        const { hub, renderer, visionClient, driverProfiles, diagRecorder, computeModel, tick } = runtime;
+        const { hub, renderer, visionClient, driverProfiles, diagRecorder, tripTracker, computeModel, tick } = runtime;
 
         let mainVisible = Boolean(ui && typeof ui.isVisible === 'function' && ui.isVisible('MAIN'));
         let alertsVisible = false;

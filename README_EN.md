@@ -17,6 +17,11 @@ For the original features, installation steps and known issues, see the [officia
 ## Feature List (newest first)
 
 <!-- FEATURE_LIST_START -->
+### v0.10.12
+
+- **Fix graphical settings menu fallback**: expose `tripTracker` from `createBackgroundRuntime` to the foreground STUDIO menu in `main.js`, fixing the v0.10.11 `ReferenceError` that fell back to the classic list menu when focusing "My Custom (5AU & HUD)".
+- **Two-line ETA pill for destination range**: keep row 1 of the cluster and native-map ETA pill dedicated to the 3 ETA items (arrival time | remaining time | distance), and render the destination remaining-range estimate (`LEFT XXX km` / `SHORT XX km`) on a centered second line below while preserving bottom and lane-bar clearance.
+
 ### v0.10.11
 
 - **Dynamic overspeed alert**: compares live speed against the recognized speed limit — amber above `max(3 km/h, 5%)`, red flashing above `max(8 km/h, 12%)` (1.5 km/h hysteresis); shows an `OVER` chip on the HUD and recolors the speed-limit pill and cluster speed-limit badge.

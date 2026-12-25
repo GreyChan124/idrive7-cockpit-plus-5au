@@ -157,6 +157,10 @@ module.exports = async function testMenu(save) {
         assert(!frame.targets.some(x => x.key === 'layout-scene-switch'), 'obsolete cluster_all must not switch preview to HUD');
         values.posTarget = 'turn_card';
         await tap('layout-back');
+        await tap('home-custom');
+        assert(frame.targets.some(x => x.key === 'custom-customMinimalCluster'), 'custom menu must render custom switches');
+        await tap('custom-page1');
+        await tap('custom-back');
         menu.visible(false);
         // C039: software first-frame failure (Ui._image swallows error -> shown stays falsy) opens MAIN once without infinite loop
         gpu = false;

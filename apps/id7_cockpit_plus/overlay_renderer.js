@@ -2755,22 +2755,31 @@ class OverlayRenderer {
                 this._setVisible('amap_speed_limit', false);
             }
 
-            // 1a5. Bottom-Center iOS Arrival ETA Capsule (760..1160, 648..694 by default; scalable with GEAR_WIN guard)
+            // 1a5. Bottom-Center iOS Arrival ETA Capsule (760..1160, 648..694 by default; expands upward to 2 lines when dest range is active)
+            let panelEtaTopY = null;
             if (showPanelEtaPill || (preview === 'eta_pill')) {
                 const epNx = clamp(Number(s.etaPillNudgeX) || 0, -520, 520);
                 const epNy = clamp(Number(s.etaPillNudgeY) || 0, -560, 60) - parkLift;
                 const epCustom = Boolean(layoutState && layoutState.customKeys && layoutState.customKeys.eta_pill);
+                const hasDestLine = Boolean(showPanelEtaPill && destEnergy && destEnergy.active);
+                const extraH = hasDestLine ? Math.round(22 * etaPillScale) : 0;
                 const epW = Math.round(ETA_PILL_BASE.w * etaPillScale);
-                const epH = Math.round(ETA_PILL_BASE.h * etaPillScale);
+                const baseEpH = Math.round(ETA_PILL_BASE.h * etaPillScale);
+                const epH = baseEpH + extraH;
                 const epScaledBase = {
                     x: 960 - Math.round(epW / 2),
-                    y: ETA_PILL_BASE.y - Math.round((epH - ETA_PILL_BASE.h) / 2),
+                    y: ETA_PILL_BASE.y - Math.round((baseEpH - ETA_PILL_BASE.h) / 2) - extraH,
                     w: epW,
                     h: epH,
                 };
                 const epRect = resolveWidgetRect(layoutState, 'eta_pill', epCustom ? ETA_PILL_BASE : epScaledBase, cx + epNx, cy + epNy, {
                     minX: 220, maxX: 1740 - epScaledBase.w, minY: 60, maxY: 716 - epScaledBase.h,
                 });
+                if (epCustom && extraH > 0) {
+                    epRect.y = Math.max(60, epRect.y - extraH);
+                    epRect.h = Math.min(716 - epRect.y, epRect.h + extraH);
+                }
+                if (showPanelEtaPill) panelEtaTopY = epRect.y;
                 // Never allow ETA capsule to enter KOMBI4 GEAR_WIN (x=1380..1460, y=648..720)
                 if (autoSafeBottom) {
                     if (epRect.y + epRect.h > 642 && epRect.x + epRect.w > 1258) {
@@ -3130,6 +3139,9 @@ class OverlayRenderer {
                     w: clW,
                     h: clH,
                 };
+                if (panelEtaTopY !== null && clRect.y + clRect.h > panelEtaTopY - 6) {
+                    clRect.y = Math.max(30, panelEtaTopY - 6 - clRect.h);
+                }
                 // Never allow custom lane bar nudge to enter KOMBI4 GEAR_WIN or M/BEV bottom safe zone
                 if (autoSafeBottom) {
                     if (clRect.y + clRect.h > 642 && clRect.x + clRect.w > 1258) {
@@ -3579,10 +3591,13 @@ class OverlayRenderer {
         if (showNativeMapEtaPill || (previewMap && preview === 'eta_pill')) {
             const epNx = clamp(Number(s.etaPillNudgeX) || 0, -520, 520);
             const epNy = clamp(Number(s.etaPillNudgeY) || 0, -560, 60);
+            const hasMapDestLine = Boolean(showNativeMapEtaPill && destEnergy && destEnergy.active);
+            const mapExtraH = hasMapDestLine ? Math.round(22 * etaPillScale) : 0;
             const epW = Math.min(1080, Math.round(MAP_ETA_PILL_BASE.w * etaPillScale));
-            const epH = Math.min(120, Math.round(MAP_ETA_PILL_BASE.h * etaPillScale));
+            const baseEpH = Math.min(120, Math.round(MAP_ETA_PILL_BASE.h * etaPillScale));
+            const epH = Math.min(120, baseEpH + mapExtraH);
             const epX = clamp(544 - Math.round(epW / 2) + cx + epNx, 4, 1084 - epW);
-            const epY = clamp(MAP_ETA_PILL_BASE.y - Math.round((epH - MAP_ETA_PILL_BASE.h) / 2) + cy + epNy, 0, 480 - epH);
+            const epY = clamp(MAP_ETA_PILL_BASE.y - Math.round((baseEpH - MAP_ETA_PILL_BASE.h) / 2) - mapExtraH + cy + epNy, 0, 480 - epH);
             if (previewMap && preview === 'eta_pill') mark('map', { x: epX, y: epY, w: epW, h: epH }, 'eta', showNativeMapEtaPill);
             if (showNativeMapEtaPill) {
                 const lMep = this._ensureOrLocal('map_eta_pill', {
@@ -5897,10 +5912,6 @@ class OverlayRenderer {
 
         const plateStyle = resolvePlateStyle(plateOpt, 'glass_light');
         const plateOn = plateStyle !== 'none' && plateStyle !== 'outline_only';
-        if (plateStyle !== 'none') {
-            const rad = Math.floor((cv.h - 6) / 2);
-            paintNaturalGlassPlate(cv, rad, { style: plateStyle });
-        }
         const drawTxt = plateOn ? drawTextClean : drawTextOutline;
         const sc = clamp(Number(scaleOpt) || 1.0, 0.75, 1.45);
 
@@ -5933,7 +5944,7 @@ class OverlayRenderer {
                 parts.push(Math.round(eta.remainMeters) + ' m');
             }
         }
-        // Destination remaining-range estimate (uses the live dash range, not a guessed tank size).
+        // Destination remaining-range estimate rendered on a dedicated second row below the 3 ETA items.
         let destSeg = '';
         let destCol = '#34e89e';
         if (destEnergy && destEnergy.active) {
@@ -5955,30 +5966,42 @@ class OverlayRenderer {
             }
         }
         const tailStr = parts.length ? ((etaPrefix ? '  |  ' : '') + parts.join('  |  ')) : '';
-        const rawFull = etaPrefix + tailStr + (destSeg ? ('  |  ' + destSeg) : '');
-        if (!rawFull) return false;
+        const etaLine = etaPrefix + tailStr;
+        if (!etaLine && !destSeg) return false;
 
-        const etaSizes = [22, 20, 18, 16, 14].map((v) => Math.max(12, Math.round(v * sc)));
-        const fit = fitTextLine(cv, rawFull, Math.max(80, cv.w - Math.round(28 * sc)), etaSizes, 'bold');
-        const baseY = Math.round(cv.h / 2 + fit.size * 0.35);
-        const fullW = cv.textWidth(fit.text, fit.size, { font: 'bold' });
-        const startX = Math.max(10, Math.round((cv.w - fullW) / 2));
-        let rem = fit.text;
-        let curX = startX;
-        let coloredPrefix = false;
-        if (etaPrefix && rem.indexOf(etaPrefix) === 0) {
-            curX += drawTxt(cv, etaPrefix, curX, baseY, fit.size, '#5bc8ff', { font: 'bold', align: 'left' });
-            rem = rem.slice(etaPrefix.length);
-            coloredPrefix = true;
+        if (plateStyle !== 'none') {
+            const maxRad = Math.floor((cv.h - 6) / 2);
+            const rad = destSeg ? Math.min(maxRad, Math.round(18 * sc)) : maxRad;
+            paintNaturalGlassPlate(cv, rad, { style: plateStyle });
         }
-        if (destSeg && rem.length > destSeg.length && rem.slice(rem.length - destSeg.length) === destSeg) {
-            const mid = rem.slice(0, rem.length - destSeg.length);
-            if (mid) curX += drawTxt(cv, mid, curX, baseY, fit.size, COL.white, { font: 'bold', align: 'left' });
-            drawTxt(cv, destSeg, curX, baseY, fit.size, destCol, { font: 'bold', align: 'left' });
-        } else if (rem) {
-            if (coloredPrefix) drawTxt(cv, rem, curX, baseY, fit.size, COL.white, { font: 'bold', align: 'left' });
-            else drawTxt(cv, rem, Math.round(cv.w / 2), baseY, fit.size, COL.white, { font: 'bold', align: 'center' });
+
+        const etaSizes = [22, 20, 18, 16].map((v) => Math.max(12, Math.round(v * sc)));
+        const drawEtaRow = (baseY) => {
+            if (!etaLine) return;
+            const fit = fitTextLine(cv, etaLine, Math.max(80, cv.w - Math.round(28 * sc)), etaSizes, 'bold');
+            const yPos = baseY(fit.size);
+            if (etaPrefix && fit.text.indexOf(etaPrefix) === 0) {
+                const fullW = cv.textWidth(fit.text, fit.size, { font: 'bold' });
+                const startX = Math.max(10, Math.round((cv.w - fullW) / 2));
+                const pw = drawTxt(cv, etaPrefix, startX, yPos, fit.size, '#5bc8ff', { font: 'bold', align: 'left' });
+                const rem = fit.text.slice(etaPrefix.length);
+                if (rem) drawTxt(cv, rem, startX + pw, yPos, fit.size, COL.white, { font: 'bold', align: 'left' });
+            } else {
+                drawTxt(cv, fit.text, Math.round(cv.w / 2), yPos, fit.size, COL.white, { font: 'bold', align: 'center' });
+            }
+        };
+
+        if (!destSeg) {
+            drawEtaRow((sz) => Math.round(cv.h / 2 + sz * 0.35));
+            return true;
         }
+
+        // Two-line layout: row 1 = arrival time | duration | distance, row 2 = destination remaining range.
+        drawEtaRow((sz) => Math.round(cv.h * 0.35 + sz * 0.35));
+        const destSizes = [17, 16, 15, 14, 13].map((v) => Math.max(11, Math.round(v * sc)));
+        const fit2 = fitTextLine(cv, destSeg, Math.max(80, cv.w - Math.round(32 * sc)), destSizes, 'bold');
+        const line2Y = Math.round(cv.h * 0.75 + fit2.size * 0.34);
+        drawTxt(cv, fit2.text, Math.round(cv.w / 2), line2Y, fit2.size, destCol, { font: 'bold', align: 'center' });
         return true;
     }
 
