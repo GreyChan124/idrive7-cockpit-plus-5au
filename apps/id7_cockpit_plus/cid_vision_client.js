@@ -612,9 +612,18 @@ class CidVisionClient {
         const isDefaultCp = cp === DEFAULT_LAYOUT.carplayJunction ||
             (cp.x === DEFAULT_LAYOUT.carplayJunction.x && cp.y === DEFAULT_LAYOUT.carplayJunction.y &&
              cp.w === DEFAULT_LAYOUT.carplayJunction.w && cp.h === DEFAULT_LAYOUT.carplayJunction.h);
-        // Amap HUD minimal map slices off the top 34% 3D sky band so only forward road surface projects onto HUD
+        // Amap HUD minimal map slices off the top 34% 3D sky band and scales crop height by zoom preset
+        // (map_feed.cpp locks crop_w:crop_h to exact HUD jw:jh so the map never stretches)
+        const zoomPreset = s.zoom || 'zoom';
+        const minimalCrop = zoomPreset === 'wide'
+            ? { x: 20.0, y: 28.0, w: 60.0, h: 62.0 }
+            : (zoomPreset === 'standard'
+                ? { x: 25.0, y: 34.0, w: 50.0, h: 50.0 }
+                : (zoomPreset === 'closeup'
+                    ? { x: 34.0, y: 42.0, w: 32.0, h: 32.0 }
+                    : { x: 30.0, y: 38.0, w: 40.0, h: 40.0 }));
         const effCp = (s.minimap && isDefaultCp)
-            ? { x: 30.0, y: 34.0, w: 40.0, h: 50.0 }
+            ? minimalCrop
             : cp;
         const x = Math.round(typeof s.x === 'number' ? s.x : hj.x);
         const y = Math.round(typeof s.y === 'number' ? s.y : hj.y);

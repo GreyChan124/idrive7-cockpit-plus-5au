@@ -362,8 +362,10 @@ function isStationaryForDemo(tel) {
                 const expSt = diagRecorder.getStatus(now).exportState;
                 if (expSt && (expSt.active || expSt.busy)) diagRecorder.stopExportServer();
             }
+            const wantTrafficOrLimit = (customHud && settings.get('hudTrafficLight') !== false) ||
+                ((customHud || cluster) && settings.get('amapSpeedLimit') !== false);
             // Allow active CarPlay/AA route capture even while parked in P (0% CPU whenever no route is active or car is sleeping)
-            const wantDaemon = Boolean(appOn && isProjNav && !sleeping && !cockpitMenuForeground && (wantCidJunc || wantCidLane));
+            const wantDaemon = Boolean(appOn && isProjNav && !sleeping && !cockpitMenuForeground && (wantCidJunc || wantCidLane || wantTrafficOrLimit));
             visionClient.updateControl({
                 active: wantDaemon,
                 screenOwner: hn && hn.screenOwner,

@@ -144,6 +144,7 @@ const CUSTOM_RED_KEYS = {
     amapLaneOutput: true,
     hudLayoutV2: true,
     hudMapSize: true,
+    hudMapZoom: true,
     hudJunctionMode: true,
     hudTrafficLight: true,
     amapSpeedLimit: true,
@@ -151,7 +152,7 @@ const CUSTOM_RED_KEYS = {
 
 const pages = {
     home: 'cluster nav hud layout system diagnostics custom',
-    custom: 'customMinimalCluster turnCardPlate amapLaneOutput hudLayoutV2 hudMapSize hudJunctionMode hudTrafficLight amapSpeedLimit',
+    custom: 'customMinimalCluster turnCardPlate amapLaneOutput hudLayoutV2 hudMapSize hudMapZoom hudJunctionMode hudTrafficLight amapSpeedLimit',
     system: 'enabled driverProfileOwn displayTarget vehicle uiLanguage smartAlerts unitSystem tempUnit fuelEffUnit evEffUnit pressUnit coldOilC oilWarnC coolantWarnC gearboxWarnC about classicMenu',
     about: 'aboutSupport aboutLicense',
     diagnostics: 'record exportLogs stopExport read details alerts',

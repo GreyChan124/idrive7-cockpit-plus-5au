@@ -3118,12 +3118,12 @@ class OverlayRenderer {
         // 2a. HUD GEOMETRY PRE-COMPUTATION (0-pixel overlap, unified optical bottom y=394, rigid junction size & zero lane jump)
         const hudTopY = clamp(HUD_BASE.y + hy, 100, 102);
         const lCfg = (visionLayout && visionLayout.hudLane) || HUD_CID_LANE_BASE;
-        const hudLaneW = hudSplit2A ? 264 : clamp(Math.round(lCfg.w) & ~3, 140, 320);
+        const hudLaneW = hudSplit2A ? 280 : clamp(Math.round(lCfg.w) & ~3, 140, 320);
         const stackedNative = showHudNativeLane && !hudJunctionActive && (hn.show.lanes.next || hn.show.lanes.anim);
         const hudLaneH = stackedNative ? 96 : (hudSplit2A ? 54 : clamp(Math.round(lCfg.h) & ~3, 52, 96));
         const minRightTopY = (!isReducedHud || showHudMain) ? (hudTopY + HUD_ROAD_H + 2) : 92;
         const navCompact = !hudNavStripMode;
-        const navW = hudSplit2A ? 268 : (hudNavStripMode ? 268 : (isReducedHud ? 224 : HUD_NAV_W));
+        const navW = hudSplit2A ? 240 : (hudNavStripMode ? 268 : (isReducedHud ? 224 : HUD_NAV_W));
         const navH = hudSplit2A
             ? 72
             : (hudNavStripMode
@@ -3131,10 +3131,10 @@ class OverlayRenderer {
                 : (isReducedHud
                     ? 90
                     : 136));
-        // In HUD 2A Split layout: move turn strip to Left-Top (x=124..392, y=100..172, strictly <=200 above 5AU ACC)
-        // so Right column (x=408..680) gives maximum height to the sky-free wireframe map!
+        // In HUD 2A Split layout: move compact turn strip to Left-Top (x=120..360, y=100..172, strictly <=200 above 5AU ACC)
+        // so Right column (x=376..680) gives maximum wide-screen width & height to the aspect-locked map!
         const navX = hudSplit2A
-            ? clamp(124 + hx, 120, 396 - navW)
+            ? clamp(120 + hx, 120, 368 - navW)
             : clamp((hudNavStripMode ? 412 : (isReducedHud ? 436 : HUD_NAV_BASE.x)) + hx, 406, 680 - navW);
         const minNavY = (hudSplit2A || hudNavStripMode) ? 100 : (hudTopY + HUD_ROAD_H + 1);
         // Protect full 144px junction height against negative hudNudgeY ("sandwich squeeze"), shrinking only if oversized lane bar cannot fit
@@ -3157,7 +3157,7 @@ class OverlayRenderer {
             ? maxLaneY
             : (hudSplit2A ? 328 : Math.min(Math.round(lCfg.y), maxLaneY));
         const hudLaneRect = {
-            x: hudSplit2A ? clamp(412 + hx, 406, 680 - hudLaneW) : clamp(Math.round(lCfg.x) + hx, 120, 800 - hudLaneW),
+            x: hudSplit2A ? clamp(396 + hx, 376, 680 - hudLaneW) : clamp(Math.round(lCfg.x) + hx, 120, 800 - hudLaneW),
             y: clamp(baseLaneY + hy, laneFloorY, maxLaneY),
             w: hudLaneW,
             h: hudLaneH,
@@ -3165,8 +3165,8 @@ class OverlayRenderer {
 
         const jCfg = (visionLayout && visionLayout.hudJunction) || HUD_JUNCTION_BASE;
         const split2AMapDims = hudMapSizeMode === 'standard'
-            ? { w: 224, h: 168 }
-            : (hudMapSizeMode === 'large' ? { w: 248, h: 192 } : { w: 264, h: 212 });
+            ? { w: 256, h: 160 }
+            : (hudMapSizeMode === 'large' ? { w: 280, h: 176 } : { w: 304, h: 192 });
         const hudJuncW = hudSplit2A
             ? split2AMapDims.w
             : clamp(Math.round(hudNavStripMode ? 204 : jCfg.w) & ~3, 120, 320);
@@ -3202,7 +3202,7 @@ class OverlayRenderer {
         const baseJuncY = hudSplit2A ? (100 + hy) : (hudNavStripMode ? juncMinY : (Math.round(jCfg.y) + hy));
         const hudJuncRect = {
             x: hudSplit2A
-                ? clamp(676 - hudJuncW + hx, 408, 680 - hudJuncW)
+                ? clamp(680 - hudJuncW + hx, 376, 680 - hudJuncW)
                 : clamp(Math.round(jCfg.x) + hx, 120, 800 - hudJuncW),
             y: clamp(baseJuncY, juncMinY, maxJuncY),
             w: hudJuncW,
@@ -3313,6 +3313,7 @@ class OverlayRenderer {
                 on: wantCarplayHudJunc,
                 preview: false,
                 minimap: hudMinimapNav || hudMinimapAlways,
+                zoom: s.hudMapZoom || 'zoom',
                 x: hudJuncRect.x,
                 y: hudJuncRect.y,
                 w: hudJuncRect.w,

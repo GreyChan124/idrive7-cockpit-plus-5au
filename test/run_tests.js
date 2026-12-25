@@ -8678,12 +8678,17 @@ function inBox(x, y, box) {
         assert.strictEqual(mg.visible, true, 'offline-changed GPU marquee must reveal once drained');
         rReal.close();
 
-        // 8. app.json must keep default 192 MB budget (no memoryKB override), brakeIndicator default 'off', and synced 0.10.8 / 1.2.25 / 2.9.17 versions
+        // 8. app.json must keep default 192 MB budget (no memoryKB override), brakeIndicator default 'off', and synced 0.10.9 / 1.2.26 / 2.9.18 versions
         const appSpec2 = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
         assert.strictEqual(appSpec2.memoryKB, undefined, 'app.json must NOT set memoryKB override');
-        assert.strictEqual(appSpec2.version, '0.10.8', 'app.json version must be 0.10.8');
-        assert.strictEqual(appSpec2.requires['cockpit-fullview'], '1.2.25', 'app.json must require cockpit-fullview 1.2.25');
-        assert.strictEqual(appSpec2.requires['waze-on-cluster'], '2.9.17', 'app.json must require waze-on-cluster 2.9.17');
+        assert.strictEqual(appSpec2.version, '0.10.9', 'app.json version must be 0.10.9');
+        assert.strictEqual(appSpec2.requires['cockpit-fullview'], '1.2.26', 'app.json must require cockpit-fullview 1.2.26');
+        assert.strictEqual(appSpec2.requires['waze-on-cluster'], '2.9.18', 'app.json must require waze-on-cluster 2.9.18');
+        const smartAlertsItem = appSpec2.settings.find((it) => it && it.key === 'smartAlerts');
+        assert.strictEqual(smartAlertsItem && smartAlertsItem.default, false, 'smartAlerts default in app.json must be false');
+        assert.strictEqual(smartAlertsItem && smartAlertsItem.reset, 1, 'smartAlerts must set reset=1');
+        const hudZoomItem = appSpec2.settings.find((it) => it && it.key === 'hudMapZoom');
+        assert.strictEqual(hudZoomItem && hudZoomItem.default, 'zoom', 'hudMapZoom default must be zoom');
         const brakeItem = appSpec2.settings.find((it) => it && it.key === 'brakeIndicator');
         assert.strictEqual(brakeItem && brakeItem.default, 'off', 'brakeIndicator default in app.json must be off');
         r.close();
@@ -10439,11 +10444,11 @@ function inBox(x, y, box) {
             }
             assert(dockBright > 80, 'docked lower lane trough must draw crisp bright lane arrows, got=' + dockBright);
 
-            // 2. HUD 2A split minimal map (minimap_nav) stays ON strictly in right HUD half (264x212 xlarge, sky-free cy=340), while turn strip sits left-top above 5AU ACC
+            // 2. HUD 2A split minimal map (minimap_nav) stays ON in right HUD half (304x192 xlarge wide aspect, sharp zoom cy=380/ch=400), while turn strip sits left-top above 5AU ACC
             assert.ok(lastCrop && lastCrop.on === true && lastCrop.minimap === true, 'minimap_nav must enable HUD crop continuously during route');
-            assert(lastCrop.x >= 406 && lastCrop.x + lastCrop.w <= 680, 'HUD minimal map must stay strictly right of 5AU HUD ACC keep-out');
+            assert(lastCrop.x >= 376 && lastCrop.x + lastCrop.w <= 680, 'HUD minimal map must stay strictly within right HUD 2A wide zone');
             const cropText = fs.readFileSync(juncPath, 'utf8');
-            assert.ok(cropText.indexOf('on=1 ') === 0 && cropText.indexOf('cy=340') > 0 && cropText.indexOf('minimal=1') > 0, 'minimap mode must write sky-free Amap crop cy=340 & minimal=1');
+            assert.ok(cropText.indexOf('on=1 ') === 0 && cropText.indexOf('cy=380') > 0 && cropText.indexOf('ch=400') > 0 && cropText.indexOf('minimal=1') > 0, 'minimap mode must write sharp zoom sky-free Amap crop cy=380 ch=400 & minimal=1');
 
             // 2b. Variant C (stealth_minimal): ultra-thin 388x128 borderless combo card inside 5AU pocket, collapsing to 388x80 without lanes
             r.render(makeModel({ distM: 220, withLane: true }), Object.assign({}, comboSettings, { turnCardPlate: 'stealth_minimal' }), 1200);
@@ -10456,12 +10461,14 @@ function inBox(x, y, box) {
             assert.strictEqual(r.layers.guidance_turn_card.rect.h, 80, 'stealth_minimal must collapse to 80px when lanes clear');
 
             // 3. In minimap_nav mode, HUD keeps 2D wireframe map even when Amap 3D junction arrives (Cluster Right-BC still shows 3D junction!)
-            const split2ASettings = Object.assign({}, comboSettings, { hudLayoutV2: 'split_2a', hudMapSize: 'xlarge', customMinimalCluster: true });
+            const split2ASettings = Object.assign({}, comboSettings, { hudLayoutV2: 'split_2a', hudMapSize: 'xlarge', hudMapZoom: 'closeup', customMinimalCluster: true });
             r.render(makeModel({ distM: 220, withLane: true, withJunc: true }), split2ASettings, 1400);
             assert(!r.layers.hud_junction || !r.layers.hud_junction.visible, 'HUD must stay 2D wireframe in minimap_nav mode');
             assert.strictEqual(lastCrop.on, true, 'HUD 2D wireframe map must stay active in minimap_nav');
-            assert.strictEqual(lastCrop.w, 264, 'hudMapSize=xlarge must use 264px width');
-            assert.strictEqual(lastCrop.h, 212, 'hudMapSize=xlarge must use 212px height');
+            assert.strictEqual(lastCrop.w, 304, 'hudMapSize=xlarge must use 304px wide-screen width');
+            assert.strictEqual(lastCrop.h, 192, 'hudMapSize=xlarge must use 192px wide-screen height');
+            assert.strictEqual(lastCrop.zoom, 'closeup', 'hudMapZoom must forward zoom preset to syncHudJunctionCrop');
+            assert.ok(fs.readFileSync(juncPath, 'utf8').indexOf('cy=420') > 0 && fs.readFileSync(juncPath, 'utf8').indexOf('ch=320') > 0, 'closeup zoom must write cy=420 ch=320');
             assert(r.layers.hud_nav && r.layers.hud_nav.visible && r.layers.hud_nav.rect.x < 200 && r.layers.hud_nav.rect.y + r.layers.hud_nav.rect.h <= 200, 'HUD 2A turn strip must sit in left-top above 5AU ACC');
             assert(!r.layers.corner_left || !r.layers.corner_left.visible, 'customMinimalCluster must hide corner_left oil/coolant');
             assert(!r.layers.corner_right || !r.layers.corner_right.visible, 'customMinimalCluster must hide corner_right 12V/SoC');

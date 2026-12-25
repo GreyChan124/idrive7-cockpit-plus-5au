@@ -2526,84 +2526,129 @@ void extractAmapTrafficAndLimit(const uint8_t *frame, uint32_t fw, uint32_t fh, 
     if (slOut) *slOut = SpeedLimitResult();
     if (!frame || fw < 320 || fh < 180) return;
 
-    // 1. Traffic-light pill scan: right of guidance card in upper half (LHD) or left of card (RHD)
+    auto classifyLampColor = [](uint8_t r, uint8_t g, uint8_t b) -> const char * {
+        if (r >= 185 && (int)r - (int)g >= 85 && (int)r - (int)b >= 75) return "red";
+        if (g >= 165 && (int)g - (int)r >= 55 && (int)g - (int)b >= 15) return "green";
+        if (r >= 195 && g >= 135 && b <= 90 && (int)r - (int)b >= 110) return "amber";
+        return "";
+    };
+
+    // 1. Traffic-light bubble/pill scan: covers both top-bar pills and Amap's floating map countdown
+    //    bubbles (`36 (↑)` where digits sit to the LEFT of the colored arrow disc, or `● 36` on the right).
     if (tlOut) {
         const bool isRhd = (card && card->side == 2);
-        const int sx0 = isRhd ? (int)(fw * 0.25f) : (int)(fw * 0.42f);
-        const int sx1 = isRhd ? (int)(fw * 0.58f) : (int)(fw * 0.78f);
+        const int sx0 = isRhd ? (int)(fw * 0.16f) : (int)(fw * 0.24f);
+        const int sx1 = isRhd ? (int)(fw * 0.76f) : (int)(fw * 0.84f);
         const int sy0 = (int)(fh * 0.04f);
-        const int sy1 = (int)(fh * 0.34f);
-        int bestHits = 0, bestX = 0, bestY = 0;
+        const int sy1 = (int)(fh * 0.56f);
+        const int outerOff = std::max(22, (int)(fh * 0.055f));
+        const int boxHalfH = std::max(16, (int)(fh * 0.040f));
+        const int boxSpanW = std::max(54, (int)(fh * 0.145f));
+        const int boxGapX = std::max(10, (int)(fh * 0.022f));
+        int bestScore = 0, bestSec = -1;
         const char *bestCol = "";
-        for (int y = sy0; y < sy1; y += 6) {
-            for (int x = sx0; x < sx1; x += 6) {
+        for (int y = sy0; y < sy1; y += 5) {
+            for (int x = sx0; x < sx1; x += 5) {
                 uint8_t r, g, b;
                 readRgbPx(frame, fw, (uint32_t)x, (uint32_t)y, fmt, r, g, b);
-                const char *col = "";
-                if (r >= 205 && g <= 85 && b <= 95) col = "red";
-                else if (g >= 185 && r <= 90 && b <= 145) col = "green";
-                else if (r >= 215 && g >= 145 && b <= 75) col = "amber";
+                const char *col = classifyLampColor(r, g, b);
                 if (!*col) continue;
-                int hits = 0, darkRing = 0;
-                for (int dy = -12; dy <= 12; dy += 3) {
-                    for (int dx = -12; dx <= 12; dx += 3) {
+                // Reject wide red/green traffic roads: lamp discs are compact so at least 3 of 4 outer probes differ
+                int outerSame = 0;
+                const int odirs[4][2] = {{0, -outerOff}, {0, outerOff}, {-outerOff, 0}, {outerOff, 0}};
+                for (int k = 0; k < 4; k++) {
+                    int px = x + odirs[k][0], py = y + odirs[k][1];
+                    if (px < 0 || py < 0 || px >= (int)fw || py >= (int)fh) continue;
+                    uint8_t pr, pg, pb;
+                    readRgbPx(frame, fw, (uint32_t)px, (uint32_t)py, fmt, pr, pg, pb);
+                    if (classifyLampColor(pr, pg, pb)[0] == col[0]) outerSame++;
+                }
+                if (outerSame >= 2) continue;
+                // Count lamp color pixels in local disc (allows white direction arrow in center)
+                int hits = 0, sumX = 0, sumY = 0;
+                for (int dy = -12; dy <= 12; dy += 2) {
+                    for (int dx = -12; dx <= 12; dx += 2) {
                         int px = x + dx, py = y + dy;
                         if (px < 0 || py < 0 || px >= (int)fw || py >= (int)fh) continue;
                         uint8_t pr, pg, pb;
                         readRgbPx(frame, fw, (uint32_t)px, (uint32_t)py, fmt, pr, pg, pb);
-                        const bool same = (col[0] == 'r') ? (pr >= 190 && pg <= 95 && pb <= 105)
-                            : (col[0] == 'g' ? (pg >= 170 && pr <= 100 && pb <= 155)
-                                             : (pr >= 200 && pg >= 135 && pb <= 85));
-                        if (same) hits++;
+                        if (classifyLampColor(pr, pg, pb)[0] == col[0]) {
+                            hits++;
+                            sumX += px;
+                            sumY += py;
+                        }
                     }
                 }
-                // Verify dark capsule surrounding the lamp
-                for (int dx = -22; dx <= 28; dx += 10) {
-                    int px = x + dx, py = y - 18;
-                    if (px >= 0 && py >= 0 && px < (int)fw && py < (int)fh) {
-                        uint8_t pr, pg, pb;
-                        readRgbPx(frame, fw, (uint32_t)px, (uint32_t)py, fmt, pr, pg, pb);
-                        if (((77 * pr + 150 * pg + 29 * pb) >> 8) <= 68) darkRing++;
+                if (hits < 12) continue;
+                const int cx = sumX / hits;
+                const int cy = sumY / hits;
+                // Try reading countdown digits on BOTH left (`36 (↑)`) and right (`(↑) 36`), dark or light capsule
+                int sec = readNumberInBox(frame, fw, fh, fmt, cx - boxGapX - boxSpanW, cy - boxHalfH, cx - boxGapX, cy + boxHalfH, true, 3);
+                if (sec < 1 || sec > 199)
+                    sec = readNumberInBox(frame, fw, fh, fmt, cx + boxGapX, cy - boxHalfH, cx + boxGapX + boxSpanW, cy + boxHalfH, true, 3);
+                if (sec < 1 || sec > 199)
+                    sec = readNumberInBox(frame, fw, fh, fmt, cx - boxGapX - boxSpanW, cy - boxHalfH, cx - boxGapX, cy + boxHalfH, false, 3);
+                if (sec < 1 || sec > 199)
+                    sec = readNumberInBox(frame, fw, fh, fmt, cx + boxGapX, cy - boxHalfH, cx + boxGapX + boxSpanW, cy + boxHalfH, false, 3);
+                if (sec >= 1 && sec <= 199) {
+                    const int score = hits + (sec <= 120 ? 20 : 0);
+                    if (score > bestScore) {
+                        bestScore = score;
+                        bestSec = sec;
+                        bestCol = col;
                     }
-                }
-                if (hits >= 18 && darkRing >= 3 && hits > bestHits) {
-                    bestHits = hits; bestX = x; bestY = y; bestCol = col;
                 }
             }
         }
-        if (bestHits >= 18 && *bestCol) {
-            const int sec = readNumberInBox(frame, fw, fh, fmt, bestX + 14, bestY - 18, bestX + 76, bestY + 18, true, 3);
-            if (sec >= 0 && sec <= 199) {
-                tlOut->active = true;
-                tlOut->color = bestCol;
-                tlOut->seconds = sec;
-            }
+        if (bestScore > 0 && bestSec >= 1 && *bestCol) {
+            tlOut->active = true;
+            tlOut->color = bestCol;
+            tlOut->seconds = bestSec;
         }
     }
 
-    // 2. Amap Speed-Limit red-ring white-disc badge scan (right edge / lower-right map corner)
+    // 2. Amap Speed-Limit red-ring white-disc badge scan (both left & right edges, adaptive multi-radius)
     if (slOut) {
-        const int lx0 = (int)(fw * 0.72f), lx1 = (int)(fw * 0.96f);
-        const int ly0 = (int)(fh * 0.12f), ly1 = (int)(fh * 0.88f);
-        for (int y = ly0; y < ly1 && !slOut->active; y += 8) {
-            for (int x = lx0; x < lx1 && !slOut->active; x += 8) {
-                uint8_t r, g, b;
-                readRgbPx(frame, fw, (uint32_t)x, (uint32_t)y, fmt, r, g, b);
-                if (r < 205 || g < 205 || b < 205) continue; // white disc center
-                int redRing = 0;
-                const int offs[4][2] = {{0, -24}, {0, 24}, {-24, 0}, {24, 0}};
-                for (int k = 0; k < 4; k++) {
-                    int px = x + offs[k][0], py = y + offs[k][1];
-                    if (px < 0 || py < 0 || px >= (int)fw || py >= (int)fh) continue;
-                    uint8_t pr, pg, pb;
-                    readRgbPx(frame, fw, (uint32_t)px, (uint32_t)py, fmt, pr, pg, pb);
-                    if (pr >= 190 && pg <= 85 && pb <= 90) redRing++;
-                }
-                if (redRing >= 3) {
-                    const int spd = readNumberInBox(frame, fw, fh, fmt, x - 20, y - 16, x + 20, y + 16, false, 3);
-                    if (spd >= 20 && spd <= 120 && spd % 10 == 0) {
-                        slOut->active = true;
-                        slOut->limitKmh = spd;
+        const int regions[2][2] = {
+            {(int)(fw * 0.70f), (int)(fw * 0.97f)},
+            {(int)(fw * 0.02f), (int)(fw * 0.28f)},
+        };
+        const int ly0 = (int)(fh * 0.10f), ly1 = (int)(fh * 0.90f);
+        const int radii[4] = {
+            std::max(12, (int)(fh * 0.026f)),
+            std::max(16, (int)(fh * 0.034f)),
+            std::max(20, (int)(fh * 0.042f)),
+            std::max(24, (int)(fh * 0.052f)),
+        };
+        for (int reg = 0; reg < 2 && !slOut->active; reg++) {
+            const int lx0 = regions[reg][0], lx1 = regions[reg][1];
+            for (int y = ly0; y < ly1 && !slOut->active; y += 6) {
+                for (int x = lx0; x < lx1 && !slOut->active; x += 6) {
+                    uint8_t r, g, b;
+                    readRgbPx(frame, fw, (uint32_t)x, (uint32_t)y, fmt, r, g, b);
+                    if (r < 195 || g < 195 || b < 195) continue; // white disc interior
+                    int matchedRad = 0;
+                    for (int ri = 0; ri < 4; ri++) {
+                        const int rad = radii[ri];
+                        int redRing = 0;
+                        const int offs[4][2] = {{0, -rad}, {0, rad}, {-rad, 0}, {rad, 0}};
+                        for (int k = 0; k < 4; k++) {
+                            int px = x + offs[k][0], py = y + offs[k][1];
+                            if (px < 0 || py < 0 || px >= (int)fw || py >= (int)fh) continue;
+                            uint8_t pr, pg, pb;
+                            readRgbPx(frame, fw, (uint32_t)px, (uint32_t)py, fmt, pr, pg, pb);
+                            if (pr >= 180 && (int)pr - (int)pg >= 80 && (int)pr - (int)pb >= 75) redRing++;
+                        }
+                        if (redRing >= 3) { matchedRad = rad; break; }
+                    }
+                    if (matchedRad > 0) {
+                        const int rx = std::max(10, (matchedRad * 82) / 100);
+                        const int ry = std::max(8, (matchedRad * 68) / 100);
+                        const int spd = readNumberInBox(frame, fw, fh, fmt, x - rx, y - ry, x + rx, y + ry, false, 3);
+                        if (spd >= 20 && spd <= 120 && spd % 10 == 0) {
+                            slOut->active = true;
+                            slOut->limitKmh = spd;
+                        }
                     }
                 }
             }

@@ -598,9 +598,14 @@
   "2A Split (Left turn + Right big map)": "2A 分栏 (左转向 + 右超大地图)",
   "Classic (Original right stack)": "经典布局 (原作者右侧堆叠)",
   "HUD minimal map size": "HUD 极简地图大小",
-  "Standard (224x168)": "标准 (224×168)",
-  "Large (248x192)": "大号 (248×192)",
-  "Extra Large (264x212)": "超大号 (264×212)",
+  "Standard (256x160)": "标准宽屏 (256×160)",
+  "Large (280x176)": "大号宽屏 (280×176)",
+  "Extra Large (304x192)": "超大宽屏 (304×192)",
+  "HUD map zoom & sharpness": "HUD 地图缩放与清晰度",
+  "Wide view (0.8x)": "广角全览 (0.8x)",
+  "Standard (1.0x)": "标准视野 (1.0x)",
+  "Sharp 1:1 zoom (1.3x, default)": "高清1:1放大 (1.3x 默认)",
+  "Close-up (1.6x)": "路口特写放大 (1.6x)",
   "Amap traffic light (HUD countdown + green flash)": "高德红绿灯 (HUD倒计时+仪表绿闪)",
   "Amap synced speed limit sign": "高德同步限速牌"
 }

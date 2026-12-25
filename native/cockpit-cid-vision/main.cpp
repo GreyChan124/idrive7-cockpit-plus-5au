@@ -797,6 +797,7 @@ int main(int argc, char **argv) {
     cockpit_vision::SpeedLimitResult cachedSl, pendingSl;
     int tlHitStreak = 0, tlMissStreak = 0;
     int slHitStreak = 0, slMissStreak = 0;
+    int64_t lastTrafficScanMs = 0;
     bool wasActive = false;
     int64_t lastStateWriteMs = 0;
     int64_t returnStart = 0, burstUntil = 0, slowUntil = 0;
@@ -980,7 +981,8 @@ int main(int argc, char **argv) {
                 lastJuncActive = junc.active;
                 stateDirty = true;
             }
-            if (ctrl.active && cachedLane.appName == "amap") {
+            if (ctrl.active && cachedLane.appName != "google") {
+                lastTrafficScanMs = afterGrab;
                 cockpit_vision::TrafficLightResult curTl;
                 cockpit_vision::SpeedLimitResult curSl;
                 cockpit_vision::extractAmapTrafficAndLimit(frameBuf.data(), frameW, frameH, pixFmt, &card, &curTl, &curSl);
@@ -1019,6 +1021,37 @@ int main(int argc, char **argv) {
                 cachedSl = cockpit_vision::SpeedLimitResult();
                 tlHitStreak = tlMissStreak = slHitStreak = slMissStreak = 0;
                 stateDirty = true;
+            }
+        }
+        // Keep refreshing traffic-light countdown while stopped at a red light even if card fingerprint is static
+        if (fpUnchanged && ctrl.active && cachedLane.appName != "google" && afterGrab - lastTrafficScanMs >= 900) {
+            lastTrafficScanMs = afterGrab;
+            cockpit_vision::TrafficLightResult curTl;
+            cockpit_vision::SpeedLimitResult curSl;
+            cockpit_vision::extractAmapTrafficAndLimit(frameBuf.data(), frameW, frameH, pixFmt, &cachedCard, &curTl, &curSl);
+            if (curTl.active) {
+                if (pendingTl.active && pendingTl.color == curTl.color) tlHitStreak++;
+                else { pendingTl = curTl; tlHitStreak = 1; }
+                tlMissStreak = 0;
+                if (tlHitStreak >= 2 && (!cachedTl.active || cachedTl.color != curTl.color || cachedTl.seconds != curTl.seconds)) {
+                    cachedTl = curTl;
+                    stateDirty = true;
+                }
+            } else {
+                tlHitStreak = 0;
+                if (++tlMissStreak >= 2 && cachedTl.active) {
+                    cachedTl = cockpit_vision::TrafficLightResult();
+                    stateDirty = true;
+                }
+            }
+            if (curSl.active) {
+                if (pendingSl.active && pendingSl.limitKmh == curSl.limitKmh) slHitStreak++;
+                else { pendingSl = curSl; slHitStreak = 1; }
+                slMissStreak = 0;
+                if (slHitStreak >= 2 && (!cachedSl.active || cachedSl.limitKmh != curSl.limitKmh)) {
+                    cachedSl = curSl;
+                    stateDirty = true;
+                }
             }
         }
 

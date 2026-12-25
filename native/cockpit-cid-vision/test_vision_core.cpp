@@ -1844,6 +1844,55 @@ int main() {
         }
     }
 
+    // Group 26: Amap traffic-light countdown (both `36 (↑)` left-digits + right-hollow-disc and right-digits) & adaptive speed-limit sign
+    {
+        auto draw7Seg = [&](std::vector<uint8_t> &img, int fw, int fh, int x0, int y0, int digit,
+                            uint8_t r, uint8_t g, uint8_t b) {
+            static const int kMasks[10] = {
+                1|2|4|8|16|32, 2|4, 1|2|8|16|64, 1|2|4|8|64, 2|4|32|64,
+                1|4|8|32|64, 1|4|8|16|32|64, 1|2|4, 1|2|4|8|16|32|64, 1|2|4|8|32|64
+            };
+            const int m = kMasks[digit % 10];
+            if (m & 1)  fillRectBgra(img, fw, fh, x0 + 2, y0,      x0 + 12, y0 + 3,  r, g, b); // A
+            if (m & 2)  fillRectBgra(img, fw, fh, x0 + 10, y0 + 2, x0 + 13, y0 + 11, r, g, b); // B
+            if (m & 4)  fillRectBgra(img, fw, fh, x0 + 10, y0 + 12,x0 + 13, y0 + 21, r, g, b); // C
+            if (m & 8)  fillRectBgra(img, fw, fh, x0 + 2, y0 + 20, x0 + 12, y0 + 23, r, g, b); // D
+            if (m & 16) fillRectBgra(img, fw, fh, x0,     y0 + 12, x0 + 3,  y0 + 21, r, g, b); // E
+            if (m & 32) fillRectBgra(img, fw, fh, x0,     y0 + 2,  x0 + 3,  y0 + 11, r, g, b); // F
+            if (m & 64) fillRectBgra(img, fw, fh, x0 + 2, y0 + 10, x0 + 12, y0 + 13, r, g, b); // G
+        };
+
+        // 26a. Floating map red-light bubble `36 (↑)` (digits on LEFT, hollow red disc with white arrow on RIGHT) + 60 km/h left-side sign
+        const int fw = 1280, fh = 480;
+        std::vector<uint8_t> img((size_t)fw * fh * 4, 255);
+        fillRectBgra(img, fw, fh, 0, 0, fw, fh, 26, 30, 38);
+        // Dark bubble around (640, 140)
+        fillRectBgra(img, fw, fh, 600, 120, 690, 162, 18, 22, 28);
+        // Left digits "36" in bright white
+        draw7Seg(img, fw, fh, 608, 129, 3, 248, 250, 252);
+        draw7Seg(img, fw, fh, 626, 129, 6, 248, 250, 252);
+        // Right red disc with white up-arrow inside
+        fillRectBgra(img, fw, fh, 654, 128, 678, 152, 232, 46, 46);
+        fillRectBgra(img, fw, fh, 664, 132, 668, 148, 248, 250, 252);
+        // Speed limit "60" sign on left edge (radius ~20px)
+        const int sx = 120, sy = 360, sr = 20;
+        for (int dy = -sr - 3; dy <= sr + 3; ++dy) {
+            for (int dx = -sr - 3; dx <= sr + 3; ++dx) {
+                const int d2 = dx * dx + dy * dy;
+                if (d2 <= (sr - 3) * (sr - 3)) fillRectBgra(img, fw, fh, sx + dx, sy + dy, sx + dx + 1, sy + dy + 1, 244, 246, 248);
+                else if (d2 <= (sr + 2) * (sr + 2)) fillRectBgra(img, fw, fh, sx + dx, sy + dy, sx + dx + 1, sy + dy + 1, 225, 42, 42);
+            }
+        }
+        draw7Seg(img, fw, fh, sx - 14, sy - 11, 6, 18, 20, 24);
+        draw7Seg(img, fw, fh, sx + 2,  sy - 11, 0, 18, 20, 24);
+
+        TrafficLightResult tl;
+        SpeedLimitResult sl;
+        extractAmapTrafficAndLimit(img.data(), fw, fh, PixelFormat::BGRA32, nullptr, &tl, &sl);
+        assert(tl.active && tl.color == "red" && tl.seconds == 36);
+        assert(sl.active && sl.limitKmh == 60);
+    }
+
     std::printf("cockpit-cid-vision BGRA32 & Amap/Baidu LHD/RHD tests: ALL PASSED\n");
     return 0;
 }
