@@ -87,6 +87,17 @@ struct JunctionResult {
     ImageRgba img;
 };
 
+struct TrafficLightResult {
+    bool active = false;
+    std::string color;                // "red", "green", "amber", or ""
+    int seconds = 0;
+};
+
+struct SpeedLimitResult {
+    bool active = false;
+    int limitKmh = 0;
+};
+
 enum class PixelFormat {
     RGB24,
     BGRA32
@@ -131,6 +142,10 @@ bool extractJunction3d(const uint8_t *frame, uint32_t fw, uint32_t fh, PixelForm
 // Downscale full frame to 640x240 RGB24 for on-demand phone calibration preview.
 void makePreviewRgb24(const uint8_t *frame, uint32_t fw, uint32_t fh, PixelFormat fmt,
                       uint32_t pw, uint32_t ph, std::vector<uint8_t> *outRgb);
+
+// Extract Amap CarPlay traffic-light countdown & synced speed-limit badge from CID frame.
+void extractAmapTrafficAndLimit(const uint8_t *frame, uint32_t fw, uint32_t fh, PixelFormat fmt,
+                                const CardBox *card, TrafficLightResult *tlOut, SpeedLimitResult *slOut);
 
 // Stateful temporal debouncer (2-frame confirm on/off to eliminate flicker).
 class VisionPipeline {

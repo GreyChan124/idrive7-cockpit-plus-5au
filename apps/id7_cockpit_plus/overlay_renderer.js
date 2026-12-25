@@ -255,7 +255,7 @@ const GEAR_BADGE_BASE = { x: 460, y: 472, w: 76, h: 40 };
 // Top-center 5AU camera pocket turn card (expands cleanly downward when lane bar is docked inside)
 const TURN_CARD_BASE = { x: 760, y: 18, w: 400, h: 96 };
 const TURN_CARD_LANE_DOCK_H = 54;
-const TURN_CARD_STEALTH_H = 74;
+const TURN_CARD_STEALTH_H = 80;
 const TURN_CARD_STEALTH_DOCK_H = 48;
 // Bottom-center iOS arrival ETA capsule (lifted +20px to clear parked 'Total ... km' odometer row)
 const ETA_PILL_BASE = { x: 760, y: 628, w: 400, h: 46 };
@@ -286,7 +286,7 @@ const MAP_ETA_PILL_BASE = { x: 364, y: 422, w: 360, h: 44 };
 const CLUSTER_LAYER_NAMES = ['below_speed', 'gear_d', 'brake_rail', 'corner_left', 'corner_right'];
 const PANEL_ALL_LAYERS = [
     'below_speed', 'gear_d', 'gear_badge', 'cabin_temp', 'brake_rail', 'corner_left', 'corner_right',
-    'hv_soc_gauge', 'right_widget', 'speed', 'guidance_turn_card', 'eta_pill', 'cluster_cid_lane',
+    'hv_soc_gauge', 'right_widget', 'speed', 'guidance_turn_card', 'eta_pill', 'cluster_cid_lane', 'amap_speed_limit',
 ];
 const MAP_LAYER_NAMES = ['map_speed', 'map_left', 'map_right'];
 const MAP_NAV_LAYER_NAMES = ['map_turn_card', 'map_eta_pill'];
@@ -1208,6 +1208,10 @@ class OverlayRenderer {
         this.lastHudRoadKey = '';
         this.lastRightWidgetKey = '';
         this.lastTurnCardKey = '';
+        this.lastHudTrafficKey = '';
+        this.lastAmapSpeedLimitKey = '';
+        this._lastTrafficColor = '';
+        this._greenFlashUntilMs = 0;
         this.lastEtaPillKey = '';
         this.lastSpeedKey = '';
         this._turnCardHold = null;
@@ -2062,8 +2066,10 @@ class OverlayRenderer {
             hudYieldReason = miniMapOn ? (hn.miniMapReason || 'minimap') : (anyOemLanes ? 'lanes' : (fallbackNavOn ? 'bmw_nav_fallback' : ''));
         }
         const showHud = !hudPopup && ((wantHud && !hudYieldedToNav) || hudCalibActive || hudReplayActive);
+        // Keep HUD on clean 2D wireframe map in minimap modes while Cluster Right-BC retains 3D real-view junction
         const showHudCidJunc = Boolean(
-            showHud && !hudPauseInSport && hudJunctionMode !== 'off' && hudJunctionMode !== 'carplay_only' && cidJuncObj
+            showHud && !hudPauseInSport && hudJunctionMode !== 'off' && hudJunctionMode !== 'carplay_only' &&
+            !hudMinimapNav && !hudMinimapAlways && cidJuncObj
         );
         const wantCarplayHudJunc = Boolean(
             showHud && !hudPauseInSport && !showHudCidJunc && !wocHudOn && (
@@ -2073,6 +2079,9 @@ class OverlayRenderer {
             )
         );
         const hudJunctionActive = showHudCidJunc || wantCarplayHudJunc;
+        const hudSplit2A = Boolean(s.hudLayoutV2 === 'split_2a' && wantCarplayHudJunc && !showHudCidJunc);
+        const hudMapSizeMode = s.hudMapSize || 'xlarge';
+        const hudMinimalMode = s.customMinimalCluster === true;
         const amapVisionActive = Boolean(cidVision && cidVision.app === 'amap');
         const selfEchoedOemLanes = Boolean(oemAmapLaneActive || (amapVisionActive && cidLaneObj && s.amapLaneOutput === 'oem'));
         const showHudNativeLane = Boolean(
@@ -2090,7 +2099,7 @@ class OverlayRenderer {
         const hudLayoutProfile = s.hudLayoutProfile === 'reduced' ? 'reduced' : 'standard';
         const smallTurn = hudLayoutProfile === 'reduced';
         const isReducedHud = smallTurn && !hudJunctionActive;
-        const hudShowVitals = s.hudShowVitals !== false;
+        const hudShowVitals = hudMinimalMode ? false : (s.hudShowVitals !== false);
         const hudShowRoadOpt = s.hudShowRoad !== false;
         const hudShowTurnOpt = s.hudShowTurn !== false;
         // Keep turn arrow + distance visible even during HUD junction view (renders as compact strip above junction!)
@@ -2129,15 +2138,15 @@ class OverlayRenderer {
         const autoSafeBottom = Boolean(isBevCar || t.mdriveActive || legacyProfileCompat);
         const rawClusterProfile = safeMinimal ? 'safe_minimal' : (autoSafeBottom ? 'm_compat' : 'standard');
         const rawGearDisplay = s.gearDisplay === 'left_of_speed' ? 'below_speed' : (s.gearDisplay || 'off');
-        const gearDisplay = isBevCar ? 'off' : ((autoSafeBottom && rawGearDisplay === 'next_to_d') ? 'below_speed' : rawGearDisplay);
-        const belowSpeedLine1 = s.belowSpeedLine1 || 'off';
-        const belowSpeedLine2 = s.belowSpeedLine2 || 'off';
+        const gearDisplay = (hudMinimalMode || isBevCar) ? 'off' : ((autoSafeBottom && rawGearDisplay === 'next_to_d') ? 'below_speed' : rawGearDisplay);
+        const belowSpeedLine1 = hudMinimalMode ? 'off' : (s.belowSpeedLine1 || 'off');
+        const belowSpeedLine2 = hudMinimalMode ? 'off' : (s.belowSpeedLine2 || 'off');
         const showBsLine1 = belowSpeedLine1 !== 'off';
         const showBsLine2 = belowSpeedLine2 !== 'off';
-        const brakeMode = s.brakeIndicator || 'off';
-        const cornerLeftMode = s.cornerLeftDisplay || 'oil_cool';
-        const hvSocGaugeEnabled = !safeMinimal && s.hvSocGauge !== false;
-        const cabinTempEnabled = !safeMinimal && s.cabinTempDisplay !== false;
+        const brakeMode = hudMinimalMode ? 'off' : (s.brakeIndicator || 'off');
+        const cornerLeftMode = hudMinimalMode ? 'off' : (s.cornerLeftDisplay || 'oil_cool');
+        const hvSocGaugeEnabled = !hudMinimalMode && !safeMinimal && s.hvSocGauge !== false;
+        const cabinTempEnabled = !hudMinimalMode && !safeMinimal && s.cabinTempDisplay !== false;
         const speedMode = s.clusterSpeedOverlay;
         const wazeStatusPresent = Boolean(this.wazeStatus);
         const fullviewMapLive = this.hostModeActive === 'fullview_dials' && (
@@ -2169,9 +2178,11 @@ class OverlayRenderer {
         const belowSpeedPlate = resolvePlateStyle(s.belowSpeedPlate, 'none');
         const turnCardPlate = resolvePlateStyle(s.turnCardPlate, 'glass_light');
         const etaPillPlate = resolvePlateStyle(s.etaPillPlate, 'glass_light');
-        const cornerRightMode = resolveCornerRightMode(s.cornerRightDisplay, profile, t, hvSocGaugeEnabled);
-        const rightWidgetMode = s.rightWidgetMode || (((s.widgetMedia !== false ? 'M' : '') + (s.widgetTrip !== false ? 'T' : '') + (s.widgetTpms ? 'P' : '')) || 'off');
-        const hudHeadwayMode = s.hudHeadway || 'full';
+        const cornerRightMode = hudMinimalMode ? 'off' : resolveCornerRightMode(s.cornerRightDisplay, profile, t, hvSocGaugeEnabled);
+        const rightWidgetMode = hudMinimalMode
+            ? (((s.widgetMedia !== false ? 'M' : '') + (s.widgetTrip !== false ? 'T' : '')) || 'off')
+            : (s.rightWidgetMode || (((s.widgetMedia !== false ? 'M' : '') + (s.widgetTrip !== false ? 'T' : '') + (s.widgetTpms ? 'P' : '')) || 'off'));
+        const hudHeadwayMode = hudMinimalMode ? 'off' : (s.hudHeadway || 'full');
         const hudLine1 = s.hudLine1 || 'off';
         const hudLine2 = s.hudLine2 || 'off';
         const hudLine3 = s.hudLine3 || 'off';
@@ -2423,10 +2434,30 @@ class OverlayRenderer {
                 })()
                 : null);
 
+        // Traffic-light state machine: quiet HUD countdown + 3s emerald pulse on cluster card on red->green while stopped (no audio)
+        const tlObj = (s.hudTrafficLight !== false && cidVision && cidVision.trafficLight && cidVision.trafficLight.active)
+            ? cidVision.trafficLight
+            : null;
+        const tlColor = tlObj ? String(tlObj.color || '') : '';
+        const stoppedAtLight = typeof t.speedKmh !== 'number' || !isFinite(t.speedKmh) || t.speedKmh < 5;
+        if (tlColor === 'green' && (this._lastTrafficColor === 'red' || this._lastTrafficColor === 'amber') && stoppedAtLight) {
+            this._greenFlashUntilMs = now + 3200;
+        } else if (typeof t.speedKmh === 'number' && isFinite(t.speedKmh) && t.speedKmh > 3) {
+            this._greenFlashUntilMs = 0;
+        }
+        if (tlColor) this._lastTrafficColor = tlColor;
+        const greenLightFlashActive = now < this._greenFlashUntilMs;
+        const greenFlashPhase = greenLightFlashActive ? (Math.floor(now / 220) % 2) : -1;
+
+        const amapLimitObj = (s.amapSpeedLimit !== false && cidVision && cidVision.speedLimit && cidVision.speedLimit.active &&
+            typeof cidVision.speedLimit.limitKmh === 'number' && cidVision.speedLimit.limitKmh >= 20)
+            ? cidVision.speedLimit
+            : null;
+
         let turnCardGuide = null;
         if (!routeOn || !clusterTurnCardEnabled || !allowClusterNavCards) {
             this._turnCardHold = null;
-        } else if (activeGuide && (turnAlwaysOn || Boolean(dockedLaneSource) || (turnDistMeters !== null && turnDistMeters <= turnTriggerM))) {
+        } else if (activeGuide && (turnAlwaysOn || Boolean(dockedLaneSource) || greenLightFlashActive || (turnDistMeters !== null && turnDistMeters <= turnTriggerM))) {
             this._turnCardHold = { untilMs: now + turnHoldMs, guide: activeGuide };
             turnCardGuide = activeGuide;
         } else if (this._turnCardHold && now < this._turnCardHold.untilMs) {
@@ -2647,13 +2678,14 @@ class OverlayRenderer {
                         : -1;
                     const tk = [
                         hudNavKey(turnCardGuide), turnCardPlate, turnCardAlign, turnCardTextOffsetX,
-                        tcRect.w + 'x' + tcRect.h, tcHeaderH, activeDockLane ? activeDockLane.key : '', progBucket, getLanguage(),
+                        tcRect.w + 'x' + tcRect.h, tcHeaderH, activeDockLane ? activeDockLane.key : '', progBucket, greenFlashPhase, getLanguage(),
                     ].join('|');
                     if (tk !== lTc._renderedKey || (this.cr && !lTc.prevBuf)) {
                         this._paintClusterTurnCard(lTc.cv, turnCardGuide, units, turnCardPlate, turnCardScale, turnCardAlign, turnCardTextOffsetX, {
                             headerH: tcHeaderH,
                             lane: activeDockLane,
                             approachPct: progBucket >= 0 ? (progBucket / 20) : null,
+                            greenFlash: greenFlashPhase,
                         });
                         lTc._renderedKey = tk;
                     }
@@ -2663,6 +2695,22 @@ class OverlayRenderer {
             }
             if (!showPanelTurnCard) {
                 this._setVisible('guidance_turn_card', false);
+            }
+
+            // 1a4. Amap Synced Speed Limit Sign beside digital speed (clear of 5AU keepouts & left needle fan)
+            if (showClusterSpeed && amapLimitObj) {
+                const slRect = { x: 616 + cx, y: 326 + cy, w: 50, h: 50 };
+                const lSl = this._ensureOrLocal('amap_speed_limit', Object.assign({ target: 'panel', visible: true, z: 16 }, slRect));
+                const overLimit = typeof t.speedKmh === 'number' && isFinite(t.speedKmh) && t.speedKmh > (amapLimitObj.limitKmh + 2);
+                const slk = amapLimitObj.limitKmh + '|' + (overLimit ? 1 : 0);
+                if (slk !== this.lastAmapSpeedLimitKey || (this.cr && !lSl.prevBuf)) {
+                    this._paintAmapSpeedLimitBadge(lSl.cv, amapLimitObj.limitKmh, overLimit);
+                    this.lastAmapSpeedLimitKey = slk;
+                }
+                this._setVisible('amap_speed_limit', true);
+                this._upload('amap_speed_limit');
+            } else {
+                this._setVisible('amap_speed_limit', false);
             }
 
             // 1a5. Bottom-Center iOS Arrival ETA Capsule (760..1160, 648..694 by default; scalable with GEAR_WIN guard)
@@ -3070,69 +3118,92 @@ class OverlayRenderer {
         // 2a. HUD GEOMETRY PRE-COMPUTATION (0-pixel overlap, unified optical bottom y=394, rigid junction size & zero lane jump)
         const hudTopY = clamp(HUD_BASE.y + hy, 100, 102);
         const lCfg = (visionLayout && visionLayout.hudLane) || HUD_CID_LANE_BASE;
-        const hudLaneW = clamp(Math.round(lCfg.w) & ~3, 140, 320);
+        const hudLaneW = hudSplit2A ? 264 : clamp(Math.round(lCfg.w) & ~3, 140, 320);
         const stackedNative = showHudNativeLane && !hudJunctionActive && (hn.show.lanes.next || hn.show.lanes.anim);
-        const hudLaneH = stackedNative ? 96 : clamp(Math.round(lCfg.h) & ~3, 52, 96);
+        const hudLaneH = stackedNative ? 96 : (hudSplit2A ? 54 : clamp(Math.round(lCfg.h) & ~3, 52, 96));
         const minRightTopY = (!isReducedHud || showHudMain) ? (hudTopY + HUD_ROAD_H + 2) : 92;
         const navCompact = !hudNavStripMode;
-        const navW = hudNavStripMode ? 268 : (isReducedHud ? 224 : HUD_NAV_W);
-        const navH = hudNavStripMode
+        const navW = hudSplit2A ? 268 : (hudNavStripMode ? 268 : (isReducedHud ? 224 : HUD_NAV_W));
+        const navH = hudSplit2A
             ? 72
-            : (isReducedHud
-                ? 90
-                : 136);
-        const navX = clamp((hudNavStripMode ? 412 : (isReducedHud ? 436 : HUD_NAV_BASE.x)) + hx, 406, 680 - navW);
-        const minNavY = hudNavStripMode ? 100 : (hudTopY + HUD_ROAD_H + 1);
+            : (hudNavStripMode
+                ? 72
+                : (isReducedHud
+                    ? 90
+                    : 136));
+        // In HUD 2A Split layout: move turn strip to Left-Top (x=124..392, y=100..172, strictly <=200 above 5AU ACC)
+        // so Right column (x=408..680) gives maximum height to the sky-free wireframe map!
+        const navX = hudSplit2A
+            ? clamp(124 + hx, 120, 396 - navW)
+            : clamp((hudNavStripMode ? 412 : (isReducedHud ? 436 : HUD_NAV_BASE.x)) + hx, 406, 680 - navW);
+        const minNavY = (hudSplit2A || hudNavStripMode) ? 100 : (hudTopY + HUD_ROAD_H + 1);
         // Protect full 144px junction height against negative hudNudgeY ("sandwich squeeze"), shrinking only if oversized lane bar cannot fit
         const minJuncH = hudNavStripMode
             ? Math.max(96, Math.min(144, (HUD_OPTICAL_BOTTOM - hudLaneH - 8 - (minNavY + navH + 4)) & ~3))
             : 96;
         const singleRowRigidLaneFloor = 100 + 72 + 4 + 144 + 8; // 328: keeps 0px jump between normal turn and junction even at hy=-40
-        const minLaneY = hudNavStripMode
-            ? (minNavY + navH + 4 + minJuncH + 8)
-            : (hudJunctionActive
-                ? (minRightTopY + 96 + 8)
-                : (showOwnHudNav
-                    ? (stackedNative ? (minNavY + navH + 8) : Math.max(minNavY + navH + 8, singleRowRigidLaneFloor))
-                    : 220));
+        const minLaneY = hudSplit2A
+            ? 324
+            : (hudNavStripMode
+                ? (minNavY + navH + 4 + minJuncH + 8)
+                : (hudJunctionActive
+                    ? (minRightTopY + 96 + 8)
+                    : (showOwnHudNav
+                        ? (stackedNative ? (minNavY + navH + 8) : Math.max(minNavY + navH + 8, singleRowRigidLaneFloor))
+                        : 220)));
         const maxLaneY = HUD_OPTICAL_BOTTOM - hudLaneH;
         const laneFloorY = Math.max(220, Math.min(minLaneY, maxLaneY));
         const baseLaneY = stackedNative
             ? maxLaneY
-            : Math.min(Math.round(lCfg.y), maxLaneY);
+            : (hudSplit2A ? 328 : Math.min(Math.round(lCfg.y), maxLaneY));
         const hudLaneRect = {
-            x: clamp(Math.round(lCfg.x) + hx, 120, 800 - hudLaneW),
+            x: hudSplit2A ? clamp(412 + hx, 406, 680 - hudLaneW) : clamp(Math.round(lCfg.x) + hx, 120, 800 - hudLaneW),
             y: clamp(baseLaneY + hy, laneFloorY, maxLaneY),
             w: hudLaneW,
             h: hudLaneH,
         };
 
         const jCfg = (visionLayout && visionLayout.hudJunction) || HUD_JUNCTION_BASE;
-        const hudJuncW = clamp(Math.round(hudNavStripMode ? 204 : jCfg.w) & ~3, 120, 320);
-        const maxJuncHAvail = Math.max(minJuncH, hudLaneRect.y - 8 - (hudNavStripMode ? (minNavY + navH + 4) : minRightTopY));
-        const rawJuncH = hudNavStripMode
-            ? 144
-            : jCfg.h;
-        const hudJuncH = clamp(Math.round(rawJuncH) & ~3, minJuncH, Math.max(minJuncH, maxJuncHAvail & ~3));
+        const split2AMapDims = hudMapSizeMode === 'standard'
+            ? { w: 224, h: 168 }
+            : (hudMapSizeMode === 'large' ? { w: 248, h: 192 } : { w: 264, h: 212 });
+        const hudJuncW = hudSplit2A
+            ? split2AMapDims.w
+            : clamp(Math.round(hudNavStripMode ? 204 : jCfg.w) & ~3, 120, 320);
+        const maxJuncHAvail = hudSplit2A
+            ? Math.max(120, (hudLaneRect.y - 8 - 100) & ~3)
+            : Math.max(minJuncH, hudLaneRect.y - 8 - (hudNavStripMode ? (minNavY + navH + 4) : minRightTopY));
+        const rawJuncH = hudSplit2A
+            ? split2AMapDims.h
+            : (hudNavStripMode ? 144 : jCfg.h);
+        const hudJuncH = clamp(Math.round(rawJuncH) & ~3, hudSplit2A ? 120 : minJuncH, Math.max(hudSplit2A ? 120 : minJuncH, maxJuncHAvail & ~3));
 
         // Rigid group shift in junction mode: nav + junction + lane translate together so junction never flattens
-        const baseNavY = hudNavStripMode
-            ? (hudLaneRect.y - 8 - hudJuncH - 4 - navH)
-            : (isReducedHud
-                ? (stackedNative ? 186 : 232)
-                : HUD_NAV_BASE.y);
-        const maxNavY = hudNavStripMode
-            ? Math.max(minNavY, hudLaneRect.y - 8 - hudJuncH - 4 - navH)
-            : Math.max(minNavY, hudLaneRect.y - 8 - navH);
-        const navY = hudNavStripMode
-            ? clamp(baseNavY, minNavY, maxNavY)
-            : clamp(baseNavY + hy, minNavY, maxNavY);
+        const baseNavY = hudSplit2A
+            ? 100
+            : (hudNavStripMode
+                ? (hudLaneRect.y - 8 - hudJuncH - 4 - navH)
+                : (isReducedHud
+                    ? (stackedNative ? 186 : 232)
+                    : HUD_NAV_BASE.y));
+        const maxNavY = hudSplit2A
+            ? 126
+            : (hudNavStripMode
+                ? Math.max(minNavY, hudLaneRect.y - 8 - hudJuncH - 4 - navH)
+                : Math.max(minNavY, hudLaneRect.y - 8 - navH));
+        const navY = hudSplit2A
+            ? clamp(baseNavY + hy, 100, maxNavY)
+            : (hudNavStripMode
+                ? clamp(baseNavY, minNavY, maxNavY)
+                : clamp(baseNavY + hy, minNavY, maxNavY));
 
-        const juncMinY = hudNavStripMode ? (navY + navH + 4) : minRightTopY;
+        const juncMinY = hudSplit2A ? 100 : (hudNavStripMode ? (navY + navH + 4) : minRightTopY);
         const maxJuncY = Math.max(juncMinY, hudLaneRect.y - 8 - hudJuncH);
-        const baseJuncY = hudNavStripMode ? juncMinY : (Math.round(jCfg.y) + hy);
+        const baseJuncY = hudSplit2A ? (100 + hy) : (hudNavStripMode ? juncMinY : (Math.round(jCfg.y) + hy));
         const hudJuncRect = {
-            x: clamp(Math.round(jCfg.x) + hx, 120, 800 - hudJuncW),
+            x: hudSplit2A
+                ? clamp(676 - hudJuncW + hx, 408, 680 - hudJuncW)
+                : clamp(Math.round(jCfg.x) + hx, 120, 800 - hudJuncW),
             y: clamp(baseJuncY, juncMinY, maxJuncY),
             w: hudJuncW,
             h: hudJuncH,
@@ -3279,6 +3350,25 @@ class OverlayRenderer {
             this._upload('hud_cid_lane');
         } else {
             this._setVisible('hud_cid_lane', false);
+        }
+
+        // 2e2. HUD QUIET TRAFFIC-LIGHT COUNTDOWN & AMAP SYNCED SPEED LIMIT (strictly y<=200 above 5AU ACC)
+        const showHudTrafficInfo = Boolean(showHud && !hudPauseInSport && !wocHudOn && (tlObj || amapLimitObj));
+        if (showHudTrafficInfo) {
+            const tiRect = { x: clamp(128 + hx, 120, 224), y: clamp(174 + hy, 170, 174), w: 172, h: 26 };
+            const lTi = this._ensureOrLocal('hud_traffic_info', Object.assign({
+                target: 'hud', klass: 'overlay', contend: false, visible: true, z: 15,
+            }, tiRect));
+            const overLim = Boolean(amapLimitObj && typeof t.speedKmh === 'number' && isFinite(t.speedKmh) && t.speedKmh > amapLimitObj.limitKmh + 2);
+            const tik = [tlObj ? (tlObj.color + ':' + tlObj.seconds) : '', amapLimitObj ? (amapLimitObj.limitKmh + ':' + (overLim ? 1 : 0)) : ''].join('|');
+            if (tik !== this.lastHudTrafficKey || !lTi.prevBuf) {
+                this._paintHudTrafficInfo(lTi.cv, tlObj, amapLimitObj, overLim);
+                this.lastHudTrafficKey = tik;
+            }
+            this._setVisible('hud_traffic_info', true);
+            this._upload('hud_traffic_info');
+        } else {
+            this._setVisible('hud_traffic_info', false);
         }
 
         // 2f. 30s IN-CAR HUD ALIGNMENT CROSSHAIR OVERLAY
@@ -5369,8 +5459,8 @@ class OverlayRenderer {
         const unitGap = Math.max(4, Math.round(6 * sc));
         const unitReserve = unitStr ? (unitW + unitGap) : 0;
 
-        const distSizes = [36, 30, 26, 22].map((v) => Math.max(15, Math.round(v * sc)));
-        const roadSizes = [22, 19, 17, 15].map((v) => Math.max(12, Math.round(v * sc)));
+        const distSizes = (isStealth ? [28, 25, 22, 19] : (isOem ? [32, 28, 24, 20] : [36, 30, 26, 22])).map((v) => Math.max(14, Math.round(v * sc)));
+        const roadSizes = (isStealth ? [18, 16, 15, 13] : (isOem ? [20, 18, 16, 14] : [22, 19, 17, 15])).map((v) => Math.max(12, Math.round(v * sc)));
         const maxFullTextW = Math.max(60, cv.w - padX * 2 - arrowSlotW - innerGap);
         const maxDistW = Math.max(40, maxFullTextW - (bw + badgeGap) - unitReserve);
         const dFit = fitTextLine(cv, distStr, maxDistW, distSizes, 'bold');
@@ -5386,10 +5476,12 @@ class OverlayRenderer {
         const roadW = cv.textWidth(rFit.text, rFit.size, { font: 'bold' });
         const contentTextW = Math.max(topRowW, roadW);
 
-        // Ensure wide enough container for docked multi-lane rows so 4-6 lanes never feel cramped
-        const minDockW = hasDock ? Math.min(cv.w, Math.round(290 * sc)) : Math.min(cv.w, Math.round(190 * sc));
+        // Lock stable minimum card width for oem_dark / stealth_minimal so short names never shrink the card tiny
+        const minCardW = (isOem || isStealth)
+            ? Math.min(cv.w, Math.round(356 * sc))
+            : (hasDock ? Math.min(cv.w, Math.round(290 * sc)) : Math.min(cv.w, Math.round(190 * sc)));
         const boxW = alignMode === 'auto_fit'
-            ? clamp(padX * 2 + arrowSlotW + innerGap + contentTextW + 8, minDockW, cv.w)
+            ? clamp(padX * 2 + arrowSlotW + innerGap + contentTextW + 8, minCardW, cv.w)
             : cv.w;
         const boxX = Math.round((cv.w - boxW) / 2);
 
@@ -5400,6 +5492,11 @@ class OverlayRenderer {
                 style: plateStyle,
                 box: { x: boxX, y: 0, w: boxW, h: cv.h },
             });
+            // Emerald-green pulsing border on cluster card for 3s when stopped traffic light turns green (no audio)
+            if (combo && typeof combo.greenFlash === 'number' && combo.greenFlash >= 0) {
+                const gAlpha = combo.greenFlash === 0 ? 245 : 135;
+                cv.strokeRoundRect(boxX + 3, 3, Math.max(8, boxW - 6), Math.max(8, cv.h - 6), cardRadius, 2.5, [46, 229, 133, gAlpha]);
+            }
         }
 
         const arrowCx = boxX + padX + Math.round(arrowSlotW * 0.44);
@@ -5410,12 +5507,13 @@ class OverlayRenderer {
         const rxBase = boxX + padX + arrowSlotW + innerGap;
         const rightEdge = boxX + boxW - padX;
         if (badge) {
-            const badgeY = isStealth ? Math.max(4, Math.round((headerH - badgeH) / 2)) : Math.max(6, Math.round(14 * sc));
+            const badgeY = isStealth ? Math.max(4, Math.round(10 * sc)) : Math.max(6, Math.round(14 * sc));
             drawExitBadge(cv, badge, rightEdge - bw, badgeY, badgeH, badgeFont);
         }
 
-        const distY = Math.round(headerH * (isStealth ? 0.50 : 0.46));
-        const roadY = Math.round(headerH * (isStealth ? 0.86 : 0.80));
+        // Strict non-overlapping two-line baselines (>=12px clear gap between distance baseline and street ascender)
+        const distY = Math.round(headerH * (isStealth ? 0.43 : (isOem ? 0.43 : 0.46)));
+        const roadY = Math.round(headerH * (isStealth ? 0.84 : (isOem ? 0.81 : 0.80)));
         const unitCol = isOem ? '#c8d8ec' : (isStealth ? '#cbe0f8' : '#7dc4ff');
         const roadCol = isOem ? '#dde6f2' : (isStealth ? '#cbe0f8' : '#dbe7f5');
 
@@ -5488,6 +5586,44 @@ class OverlayRenderer {
             }
         }
         return true;
+    }
+
+    _paintAmapSpeedLimitBadge(cv, limitKmh, overLimit) {
+        cv.clear(COL.clear);
+        const cx = Math.round(cv.w / 2);
+        const cy = Math.round(cv.h / 2);
+        const r = Math.min(cx, cy) - 2;
+        cv.circle(cx, cy, r, overLimit ? [255, 59, 48, 255] : [229, 57, 53, 245]);
+        cv.circle(cx, cy, Math.max(8, r - 5), overLimit ? [255, 232, 232, 255] : [245, 248, 252, 250]);
+        const txt = String(limitKmh);
+        const sz = txt.length >= 3 ? 17 : 21;
+        drawTextClean(cv, txt, cx, Math.round(cy + sz * 0.36), sz, '#0b0e14', { font: 'bold', align: 'center' });
+    }
+
+    _paintHudTrafficInfo(cv, tlObj, limitObj, overLimit) {
+        cv.clear(COL.clear);
+        let curX = 2;
+        if (tlObj) {
+            const isRed = tlObj.color === 'red';
+            const isGreen = tlObj.color === 'green';
+            const dotCol = isRed ? [255, 77, 79, 255] : (isGreen ? [52, 232, 158, 255] : [255, 179, 71, 255]);
+            const txtCol = isRed ? '#ffd6d6' : (isGreen ? '#c6fced' : '#ffe8c2');
+            const label = tlObj.seconds > 0 ? (String(tlObj.seconds) + 's') : (isGreen ? 'GO' : '--');
+            const pillW = Math.min(76, 26 + cv.textWidth(label, 16, { font: 'bold' }));
+            cv.roundRect(curX, 2, pillW, 22, 11, [16, 22, 32, 170]);
+            cv.strokeRoundRect(curX, 2, pillW, 22, 11, 1, dotCol);
+            cv.circle(curX + 11, 13, 4.5, dotCol);
+            drawTextClean(cv, label, curX + 20, 18, 15, txtCol, { font: 'bold', align: 'left' });
+            curX += pillW + 6;
+        }
+        if (limitObj && curX + 46 <= cv.w) {
+            const lTxt = String(limitObj.limitKmh);
+            const ringCol = overLimit ? [255, 59, 48, 255] : [229, 57, 53, 240];
+            const lw = Math.min(cv.w - curX - 2, 28 + cv.textWidth(lTxt, 15, { font: 'bold' }));
+            cv.roundRect(curX, 2, lw, 22, 11, [20, 24, 32, 175]);
+            cv.strokeRoundRect(curX, 2, lw, 22, 11, 1.5, ringCol);
+            drawTextClean(cv, lTxt, Math.round(curX + lw / 2), 18, 15, overLimit ? '#ff7875' : '#f4f8ff', { font: 'bold', align: 'center' });
+        }
     }
 
     _paintClusterEtaPill(cv, eta, units, plateOpt, scaleOpt) {
@@ -5585,6 +5721,10 @@ class OverlayRenderer {
         this.lastHudRoadKey = '';
         this.lastRightWidgetKey = '';
         this.lastTurnCardKey = '';
+        this.lastHudTrafficKey = '';
+        this.lastAmapSpeedLimitKey = '';
+        this._lastTrafficColor = '';
+        this._greenFlashUntilMs = 0;
         this.lastEtaPillKey = '';
         this.lastSpeedKey = '';
         this._turnCardHold = null;

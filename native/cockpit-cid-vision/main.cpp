@@ -314,7 +314,9 @@ void writeStateJson(const std::string &shmDir, uint64_t rev, bool grabberAlive,
                     const cockpit_vision::JunctionResult &junc,
                     const cockpit_vision::CardBox &card,
                     const GrabDiag &diag,
-                    int64_t previewTs, uint64_t framesRead, const char *sideName, unsigned laneEpoch = 0, bool laneHeld = false) {
+                    int64_t previewTs, uint64_t framesRead, const char *sideName, unsigned laneEpoch = 0, bool laneHeld = false,
+                    const cockpit_vision::TrafficLightResult &tl = cockpit_vision::TrafficLightResult(),
+                    const cockpit_vision::SpeedLimitResult &sl = cockpit_vision::SpeedLimitResult()) {
     const std::string appName = lane.appName.empty() ? "unknown" : lane.appName;
     const std::string lanesJson = lane.active ? serializeLanesJson(lane.lanes) : "[]";
     const std::string escErr = jsonEscape(diag.lastError);
@@ -349,15 +351,22 @@ void writeStateJson(const std::string &shmDir, uint64_t rev, bool grabberAlive,
         (unsigned long long)lane.img.hash,
         lane.roiName.c_str()
     );
-    char tail[512];
+    char tail[640];
     std::snprintf(
         tail, sizeof(tail),
         "},\"junction\":{\"active\":%s,\"w\":%u,\"h\":%u,\"hash\":\"%016llx\",\"roi\":\"%s\"},"
+        "\"trafficLight\":{\"active\":%s,\"color\":\"%s\",\"seconds\":%d},"
+        "\"speedLimit\":{\"active\":%s,\"limitKmh\":%d},"
         "\"previewTs\":%lld}\n",
         junc.active ? "true" : "false",
         junc.img.w, junc.img.h,
         (unsigned long long)junc.img.hash,
         junc.roiName.c_str(),
+        tl.active ? "true" : "false",
+        tl.active ? tl.color.c_str() : "",
+        tl.active ? tl.seconds : 0,
+        sl.active ? "true" : "false",
+        sl.active ? sl.limitKmh : 0,
         (long long)previewTs
     );
     const std::string payload = std::string(head) + lanesJson + std::string(tail);
@@ -784,6 +793,10 @@ int main(int argc, char **argv) {
     int64_t laneDeadline = 0;
     bool lastLaneActive = false;
     bool lastJuncActive = false;
+    cockpit_vision::TrafficLightResult cachedTl, pendingTl;
+    cockpit_vision::SpeedLimitResult cachedSl, pendingSl;
+    int tlHitStreak = 0, tlMissStreak = 0;
+    int slHitStreak = 0, slMissStreak = 0;
     bool wasActive = false;
     int64_t lastStateWriteMs = 0;
     int64_t returnStart = 0, burstUntil = 0, slowUntil = 0;
@@ -967,6 +980,46 @@ int main(int argc, char **argv) {
                 lastJuncActive = junc.active;
                 stateDirty = true;
             }
+            if (ctrl.active && cachedLane.appName == "amap") {
+                cockpit_vision::TrafficLightResult curTl;
+                cockpit_vision::SpeedLimitResult curSl;
+                cockpit_vision::extractAmapTrafficAndLimit(frameBuf.data(), frameW, frameH, pixFmt, &card, &curTl, &curSl);
+                if (curTl.active) {
+                    if (pendingTl.active && pendingTl.color == curTl.color) tlHitStreak++;
+                    else { pendingTl = curTl; tlHitStreak = 1; }
+                    tlMissStreak = 0;
+                    if (tlHitStreak >= 2 && (!cachedTl.active || cachedTl.color != curTl.color || cachedTl.seconds != curTl.seconds)) {
+                        cachedTl = curTl;
+                        stateDirty = true;
+                    }
+                } else {
+                    tlHitStreak = 0;
+                    if (++tlMissStreak >= 2 && cachedTl.active) {
+                        cachedTl = cockpit_vision::TrafficLightResult();
+                        stateDirty = true;
+                    }
+                }
+                if (curSl.active) {
+                    if (pendingSl.active && pendingSl.limitKmh == curSl.limitKmh) slHitStreak++;
+                    else { pendingSl = curSl; slHitStreak = 1; }
+                    slMissStreak = 0;
+                    if (slHitStreak >= 2 && (!cachedSl.active || cachedSl.limitKmh != curSl.limitKmh)) {
+                        cachedSl = curSl;
+                        stateDirty = true;
+                    }
+                } else {
+                    slHitStreak = 0;
+                    if (++slMissStreak >= 3 && cachedSl.active) {
+                        cachedSl = cockpit_vision::SpeedLimitResult();
+                        stateDirty = true;
+                    }
+                }
+            } else if (cachedTl.active || cachedSl.active) {
+                cachedTl = cockpit_vision::TrafficLightResult();
+                cachedSl = cockpit_vision::SpeedLimitResult();
+                tlHitStreak = tlMissStreak = slHitStreak = slMissStreak = 0;
+                stateDirty = true;
+            }
         }
 
         const int64_t grabIntervalMs = (bridging || pipeline.needsConfirmation()) ? 150 : (cachedLane.appName == "google")
@@ -997,7 +1050,7 @@ int main(int argc, char **argv) {
 
         // Write immediately on change, or heartbeat every 3s while active
         if (stateDirty || cachedLane.active || (afterGrab - lastStateWriteMs >= 3000)) {
-            writeStateJson(shmDir, ++rev, true, cachedLane, cachedJunc, cachedCard, diag, lastPreviewTs, framesRead, sideName, ctrl.laneEpoch, bridging);
+            writeStateJson(shmDir, ++rev, true, cachedLane, cachedJunc, cachedCard, diag, lastPreviewTs, framesRead, sideName, ctrl.laneEpoch, bridging, cachedTl, cachedSl);
             lastStateWriteMs = afterGrab;
         }
     }

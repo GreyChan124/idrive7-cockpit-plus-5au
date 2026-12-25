@@ -591,6 +591,16 @@
   "BMW OEM dark card (default)": "宝马原厂深炭黑卡片 (默认)",
   "Stealth ultra-thin float (5AU minimal)": "极简超薄悬浮风 (5AU 最小遮挡)",
   "Docked in top turn card (OEM combo)": "融入顶部转向卡 (原厂一体)",
-  "HUD minimal map (nav + 3D junction)": "HUD 极简透明地图 (导航常驻 + 实景路口)",
-  "HUD minimal map (always on)": "HUD 极简透明地图 (巡航也常驻)"
+  "HUD minimal map (nav + 3D junction)": "HUD 极简透明地图 (导航常驻 · 2D无天空)",
+  "HUD minimal map (always on)": "HUD 极简透明地图 (巡航也常驻 · 2D无天空)",
+  "Minimal cluster (Media + Efficiency only)": "极简仪表 (仅留专辑与能耗)",
+  "HUD 2A split layout": "HUD 2A 分栏布局",
+  "2A Split (Left turn + Right big map)": "2A 分栏 (左转向 + 右超大地图)",
+  "Classic (Original right stack)": "经典布局 (原作者右侧堆叠)",
+  "HUD minimal map size": "HUD 极简地图大小",
+  "Standard (224x168)": "标准 (224×168)",
+  "Large (248x192)": "大号 (248×192)",
+  "Extra Large (264x212)": "超大号 (264×212)",
+  "Amap traffic light (HUD countdown + green flash)": "高德红绿灯 (HUD倒计时+仪表绿闪)",
+  "Amap synced speed limit sign": "高德同步限速牌"
 }

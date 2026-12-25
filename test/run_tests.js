@@ -8678,12 +8678,12 @@ function inBox(x, y, box) {
         assert.strictEqual(mg.visible, true, 'offline-changed GPU marquee must reveal once drained');
         rReal.close();
 
-        // 8. app.json must keep default 192 MB budget (no memoryKB override), brakeIndicator default 'off', and synced 0.10.7 / 1.2.24 / 2.9.16 versions
+        // 8. app.json must keep default 192 MB budget (no memoryKB override), brakeIndicator default 'off', and synced 0.10.8 / 1.2.25 / 2.9.17 versions
         const appSpec2 = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
         assert.strictEqual(appSpec2.memoryKB, undefined, 'app.json must NOT set memoryKB override');
-        assert.strictEqual(appSpec2.version, '0.10.7', 'app.json version must be 0.10.7');
-        assert.strictEqual(appSpec2.requires['cockpit-fullview'], '1.2.24', 'app.json must require cockpit-fullview 1.2.24');
-        assert.strictEqual(appSpec2.requires['waze-on-cluster'], '2.9.16', 'app.json must require waze-on-cluster 2.9.16');
+        assert.strictEqual(appSpec2.version, '0.10.8', 'app.json version must be 0.10.8');
+        assert.strictEqual(appSpec2.requires['cockpit-fullview'], '1.2.25', 'app.json must require cockpit-fullview 1.2.25');
+        assert.strictEqual(appSpec2.requires['waze-on-cluster'], '2.9.17', 'app.json must require waze-on-cluster 2.9.17');
         const brakeItem = appSpec2.settings.find((it) => it && it.key === 'brakeIndicator');
         assert.strictEqual(brakeItem && brakeItem.default, 'off', 'brakeIndicator default in app.json must be off');
         r.close();
@@ -10439,32 +10439,38 @@ function inBox(x, y, box) {
             }
             assert(dockBright > 80, 'docked lower lane trough must draw crisp bright lane arrows, got=' + dockBright);
 
-            // 2. HUD minimal map (minimap_nav) stays ON during active route strictly in right HUD half (clear of 5AU HUD_ACC_ASSIST x<=395)
+            // 2. HUD 2A split minimal map (minimap_nav) stays ON strictly in right HUD half (264x212 xlarge, sky-free cy=340), while turn strip sits left-top above 5AU ACC
             assert.ok(lastCrop && lastCrop.on === true && lastCrop.minimap === true, 'minimap_nav must enable HUD crop continuously during route');
             assert(lastCrop.x >= 406 && lastCrop.x + lastCrop.w <= 680, 'HUD minimal map must stay strictly right of 5AU HUD ACC keep-out');
             const cropText = fs.readFileSync(juncPath, 'utf8');
-            assert.ok(cropText.indexOf('on=1 ') === 0 && cropText.indexOf('cy=200') > 0 && cropText.indexOf('minimal=1') > 0, 'minimap mode must write forward-looking Amap crop cy=200 & minimal=1');
+            assert.ok(cropText.indexOf('on=1 ') === 0 && cropText.indexOf('cy=340') > 0 && cropText.indexOf('minimal=1') > 0, 'minimap mode must write sky-free Amap crop cy=340 & minimal=1');
 
-            // 2b. Variant C (stealth_minimal): ultra-thin 388x122 borderless combo card inside 5AU pocket, collapsing to 388x74 without lanes
+            // 2b. Variant C (stealth_minimal): ultra-thin 388x128 borderless combo card inside 5AU pocket, collapsing to 388x80 without lanes
             r.render(makeModel({ distM: 220, withLane: true }), Object.assign({}, comboSettings, { turnCardPlate: 'stealth_minimal' }), 1200);
             const tcStealth = r.layers.guidance_turn_card;
             assert.strictEqual(tcStealth.visible, true);
             assert.strictEqual(tcStealth.rect.w, 388, 'stealth_minimal width must be 388px');
-            assert.strictEqual(tcStealth.rect.h, 74 + 48, 'stealth_minimal combo height must be 122px (74+48)');
+            assert.strictEqual(tcStealth.rect.h, 80 + 48, 'stealth_minimal combo height must be 128px (80+48)');
             assert(tcStealth.rect.x > 722 && (tcStealth.rect.x + tcStealth.rect.w) < 1198, 'stealth_minimal must stay strictly inside 5AU top-center pocket');
             r.render(makeModel({ distM: 220, withLane: false }), Object.assign({}, comboSettings, { turnCardPlate: 'stealth_minimal' }), 1300);
-            assert.strictEqual(r.layers.guidance_turn_card.rect.h, 74, 'stealth_minimal must collapse to 74px when lanes clear');
+            assert.strictEqual(r.layers.guidance_turn_card.rect.h, 80, 'stealth_minimal must collapse to 80px when lanes clear');
 
-            // 3. When Amap 3D real-view junction arrives, HUD seamlessly hands off to 3D junction and pauses CarPlay crop
-            r.render(makeModel({ distM: 220, withLane: true, withJunc: true }), comboSettings, 1400);
-            assert.strictEqual(r.layers.hud_junction.visible, true, 'Amap 3D junction must take priority over minimal map');
-            assert.strictEqual(lastCrop.on, false, 'CarPlay HUD crop must yield while 3D junction is showing');
+            // 3. In minimap_nav mode, HUD keeps 2D wireframe map even when Amap 3D junction arrives (Cluster Right-BC still shows 3D junction!)
+            const split2ASettings = Object.assign({}, comboSettings, { hudLayoutV2: 'split_2a', hudMapSize: 'xlarge', customMinimalCluster: true });
+            r.render(makeModel({ distM: 220, withLane: true, withJunc: true }), split2ASettings, 1400);
+            assert(!r.layers.hud_junction || !r.layers.hud_junction.visible, 'HUD must stay 2D wireframe in minimap_nav mode');
+            assert.strictEqual(lastCrop.on, true, 'HUD 2D wireframe map must stay active in minimap_nav');
+            assert.strictEqual(lastCrop.w, 264, 'hudMapSize=xlarge must use 264px width');
+            assert.strictEqual(lastCrop.h, 212, 'hudMapSize=xlarge must use 212px height');
+            assert(r.layers.hud_nav && r.layers.hud_nav.visible && r.layers.hud_nav.rect.x < 200 && r.layers.hud_nav.rect.y + r.layers.hud_nav.rect.h <= 200, 'HUD 2A turn strip must sit in left-top above 5AU ACC');
+            assert(!r.layers.corner_left || !r.layers.corner_left.visible, 'customMinimalCluster must hide corner_left oil/coolant');
+            assert(!r.layers.corner_right || !r.layers.corner_right.visible, 'customMinimalCluster must hide corner_right 12V/SoC');
 
             // 4. Lanes clear -> combo card collapses back to standard 96px height cleanly
             r.render(makeModel({ distM: 180, withLane: false, withJunc: false }), comboSettings, 1800);
             assert.strictEqual(r.layers.guidance_turn_card.visible, true);
             assert.strictEqual(r.layers.guidance_turn_card.rect.h, TURN_CARD_BASE.h, 'card must collapse back to 96px when lanes clear');
-            assert.strictEqual(lastCrop.on, true, 'minimap_nav must resume after 3D junction finishes');
+            assert.strictEqual(lastCrop.on, true, 'minimap_nav must stay active');
 
             // 5. No active route: minimap_nav turns HUD crop OFF, while minimap_always keeps cruise minimal map ON
             r.render(makeModel({ route: false }), comboSettings, 2200);

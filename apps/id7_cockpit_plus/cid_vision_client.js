@@ -294,6 +294,8 @@ class CidVisionClient {
             junction: { active: false, w: 0, h: 0, hash: '', roi: '', rgba: null },
             carplayJunction: { active: false, w: 0, h: 0, hash: '', rgba: null },
             oemLane: { active: false, mode: 'idle', endpoint: 'none', laneCount: 0, lastError: '' },
+            trafficLight: { active: false, color: '', seconds: 0 },
+            speedLimit: { active: false, limitKmh: 0 },
         };
         this._lastCpPrevMtime = 0;
 
@@ -578,6 +580,26 @@ class CidVisionClient {
         // CarPlay preview crop polling removed to eliminate OAP Node 8 external Buffer churn
         this.state.carplayJunction = { active: false, w: 0, h: 0, hash: '', rgba: null };
 
+        // Amap traffic-light countdown & synced speed-limit status from C++ CID vision daemon
+        const rTl = raw.trafficLight && typeof raw.trafficLight === 'object' ? raw.trafficLight : null;
+        if (rTl && rTl.active && (rTl.color === 'red' || rTl.color === 'green' || rTl.color === 'amber')) {
+            const sec = Number(rTl.seconds);
+            this.state.trafficLight = {
+                active: true,
+                color: rTl.color,
+                seconds: (isFinite(sec) && sec >= 0 && sec <= 199) ? Math.round(sec) : 0,
+            };
+        } else {
+            this.state.trafficLight = { active: false, color: '', seconds: 0 };
+        }
+        const rSl = raw.speedLimit && typeof raw.speedLimit === 'object' ? raw.speedLimit : null;
+        const slVal = rSl && rSl.active ? Math.round(Number(rSl.limitKmh) || 0) : 0;
+        if (slVal >= 20 && slVal <= 120 && slVal % 10 === 0) {
+            this.state.speedLimit = { active: true, limitKmh: slVal };
+        } else {
+            this.state.speedLimit = { active: false, limitKmh: 0 };
+        }
+
         return this.state;
     }
 
@@ -590,9 +612,9 @@ class CidVisionClient {
         const isDefaultCp = cp === DEFAULT_LAYOUT.carplayJunction ||
             (cp.x === DEFAULT_LAYOUT.carplayJunction.x && cp.y === DEFAULT_LAYOUT.carplayJunction.y &&
              cp.w === DEFAULT_LAYOUT.carplayJunction.w && cp.h === DEFAULT_LAYOUT.carplayJunction.h);
-        // Amap HUD minimal map uses a slightly higher forward-looking crop unless user saved custom phone calibration
+        // Amap HUD minimal map slices off the top 34% 3D sky band so only forward road surface projects onto HUD
         const effCp = (s.minimap && isDefaultCp)
-            ? { x: 32.0, y: 20.0, w: 36.0, h: 56.0 }
+            ? { x: 30.0, y: 34.0, w: 40.0, h: 50.0 }
             : cp;
         const x = Math.round(typeof s.x === 'number' ? s.x : hj.x);
         const y = Math.round(typeof s.y === 'number' ? s.y : hj.y);

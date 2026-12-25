@@ -12,6 +12,7 @@ const DONATE_URL = 'https://hyperionism.github.io/cockpit-plus-donate/';
 
 const names = {
     home: ['Cockpit+', 'Cockpit+', 'Cockpit+'],
+    custom: ['My Custom (5AU & HUD)', '我的定制 (5AU/HUD)', '我的訂製 (5AU/HUD)'],
     cluster: ['Instrument cluster', '仪表显示', '儀表顯示'],
     nav: ['Map & guidance', '地图与导航', '地圖與導航'],
     hud: ['Head-up display', '抬头显示', '抬頭顯示'],
@@ -136,8 +137,21 @@ const names = {
     sensorNav: ['Navigation & vision', '导航与视觉状态', '導航與視覺狀態'],
 };
 
+const CUSTOM_RED_KEYS = {
+    custom: true,
+    customMinimalCluster: true,
+    turnCardPlate: true,
+    amapLaneOutput: true,
+    hudLayoutV2: true,
+    hudMapSize: true,
+    hudJunctionMode: true,
+    hudTrafficLight: true,
+    amapSpeedLimit: true,
+};
+
 const pages = {
-    home: 'cluster nav hud layout system diagnostics',
+    home: 'cluster nav hud layout system diagnostics custom',
+    custom: 'customMinimalCluster turnCardPlate amapLaneOutput hudLayoutV2 hudMapSize hudJunctionMode hudTrafficLight amapSpeedLimit',
     system: 'enabled driverProfileOwn displayTarget vehicle uiLanguage smartAlerts unitSystem tempUnit fuelEffUnit evEffUnit pressUnit coldOilC oilWarnC coolantWarnC gearboxWarnC about classicMenu',
     about: 'aboutSupport aboutLicense',
     diagnostics: 'record exportLogs stopExport read details alerts',
@@ -637,7 +651,7 @@ function createMenu(ctx, actions) {
         const list = keys();
         if (index >= list.length) index = Math.max(0, list.length - 1);
         index = Math.min(index, list.length - 1);
-        const size = (page === 'home' || (page === 'layout' && !choice) || page === 'sensors') ? 6 : COUNT;
+        const size = page === 'home' ? 7 : ((page === 'layout' && !choice) || page === 'sensors') ? 6 : COUNT;
         const start = Math.floor(index / size) * size;
         const view = page === 'home' ? list[index] : page;
         const data = snapshot(view);
@@ -952,7 +966,7 @@ function draw(cv, s, data, page, view, rows, index, count, scene, stopped, cfg, 
     }
 
     const home = page === 'home', layout = page === 'layout' && !data.title, sensorsView = page === 'sensors';
-    const pageSize = (home || layout || sensorsView) ? 6 : COUNT;
+    const pageSize = home ? 7 : (layout || sensorsView) ? 6 : COUNT;
     if (!home) { chevron(30, 31, -1, red); hit('back', 0, 0, 348, 60, () => go('back')); }
     text(data.title || (sensorsView ? word('sensorsPage') : word(page)), home ? 22 : 56, 41, 30, ink, 'left', 310);
     if (!home && count > pageSize) {
@@ -968,42 +982,55 @@ function draw(cv, s, data, page, view, rows, index, count, scene, stopped, cfg, 
     cv.fillRect(0, 60, 540, 1, '#26384c');
 
     rows.forEach((r, i) => {
-        const height = (home || layout || sensorsView) ? 56 : 68, y = 63 + i * (height + 2);
+        const height = home ? 48 : ((layout || sensorsView) ? 56 : 68), y = 63 + i * (height + 2);
+        const isCustomRed = Boolean(CUSTOM_RED_KEYS[r.key]);
         if (r.selected) {
             cv.rampRect(0, y, 540, height, 0, ['#8e211e', '#521619', '#200e14']);
             cv.fillRect(0, y, 5, height, red);
             cv.fillRect(0, y + height - 1, 540, 1, red);
-        } else cv.fillRect(16, y + height - 1, 508, 1, '#1c2a3a');
+        } else {
+            if (isCustomRed) {
+                cv.fillRect(0, y, 4, height, red);
+                cv.fillRect(16, y + height - 1, 508, 1, '#5a1e22');
+            } else {
+                cv.fillRect(16, y + height - 1, 508, 1, '#1c2a3a');
+            }
+        }
 
         if (home) {
-            const c = r.selected ? ink : aqua;
-            const x = 44, m = y + 28;
-            if (i === 0) {
+            const c = r.selected ? ink : (isCustomRed ? red : aqua);
+            const x = 44, m = y + Math.round(height / 2);
+            if (r.key === 'custom') {
+                cv.polyline([[x, m - 14], [x + 12, m], [x, m + 14], [x - 12, m], [x, m - 14]], 3, c);
+                cv.circle(x, m, 3.5, c);
+            } else if (r.key === 'cluster') {
                 cv.arc(x, m + 4, 15, 18, 260, 460, c);
                 cv.line(x, m + 4, x + 10, m - 8, 3, c);
-            } else if (i === 1) cv.polyline([[x - 13, m + 13], [x, m - 16], [x + 13, m + 13], [x, m + 5], [x - 13, m + 13]], 3, c);
-            else if (i === 2) {
+            } else if (r.key === 'nav') cv.polyline([[x - 13, m + 13], [x, m - 16], [x + 13, m + 13], [x, m + 5], [x - 13, m + 13]], 3, c);
+            else if (r.key === 'hud') {
                 cv.strokeRoundRect(x - 17, m - 12, 34, 24, 6, 2, c);
                 cv.polyline([[x - 7, m + 4], [x, m - 5], [x + 7, m + 4]], 3, c);
-            } else if (i === 3) {
+            } else if (r.key === 'layout') {
                 cv.strokeRoundRect(x - 11, m - 11, 22, 22, 4, 2, c);
                 cv.line(x - 18, m, x + 18, m, 2, c); cv.line(x, m - 18, x, m + 18, 2, c);
-            } else if (i === 5) {
+            } else if (r.key === 'diagnostics') {
                 cv.polyline([[x - 18, m], [x - 8, m], [x - 4, m - 13], [x + 4, m + 13], [x + 8, m], [x + 18, m]], 3, c);
             } else for (let h = -9; h <= 9; h += 9) cv.line(x - 14, m + h, x + 14, m + h, 3, c);
         }
         const compactRow = !home && height <= 56;
-        const labelCol = r.isBackRow ? (r.selected ? ink : aqua) : ink;
-        text(r.label, home ? 88 : 22, y + (home ? 37 : compactRow ? (r.value ? 24 : 37) : (r.value ? 28 : 43)), home ? 28 : (compactRow ? 22 : 24), labelCol, 'left', home ? 395 : r.toggle ? 418 : 472);
-        if (r.value) text(r.value, 22, y + (compactRow ? 47 : 55), compactRow ? 19 : 21, r.selected ? '#ffded2' : aqua, 'left', 430);
+        const labelCol = r.isBackRow ? (r.selected ? ink : aqua) : (isCustomRed ? (r.selected ? ink : '#ff6b6b') : ink);
+        const valCol = isCustomRed ? (r.selected ? '#ffded2' : '#ff9e96') : (r.selected ? '#ffded2' : aqua);
+        const toggleOnCol = isCustomRed ? red : aqua;
+        text(r.label, home ? 88 : 22, y + (home ? 33 : compactRow ? (r.value ? 24 : 37) : (r.value ? 28 : 43)), home ? 26 : (compactRow ? 22 : 24), labelCol, 'left', home ? 395 : r.toggle ? 418 : 472);
+        if (r.value) text(r.value, 22, y + (compactRow ? 47 : 55), compactRow ? 19 : 21, valCol, 'left', 430);
         if (r.checked !== undefined) {
             cv.circle(506, y + height / 2, 11, muted);
-            cv.circle(506, y + height / 2, 8, r.checked ? aqua : '#101928');
+            cv.circle(506, y + height / 2, 8, r.checked ? toggleOnCol : '#101928');
         } else if (r.toggle) {
             const ty = Math.round(y + height / 2 - 14);
-            cv.roundRect(456, ty, 58, 28, 14, r.toggleOn ? aqua : '#425366');
+            cv.roundRect(456, ty, 58, 28, 14, r.toggleOn ? toggleOnCol : '#425366');
             cv.circle(r.toggleOn ? 500 : 470, ty + 14, 10, r.toggleOn ? '#07121d' : ink);
-        } else chevron(512, y + height / 2, 1, r.selected ? ink : muted);
+        } else chevron(512, y + height / 2, 1, r.selected ? ink : (isCustomRed ? red : muted));
         if (!layout || stopped) hit(r.key, 0, y, 540, height, () => go(r.key));
     });
     cv.fillRect(541, 0, 1, H, '#243548');

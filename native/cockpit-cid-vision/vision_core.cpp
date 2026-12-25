@@ -2404,4 +2404,211 @@ void VisionPipeline::processFrame(const uint8_t *frame, uint32_t fw, uint32_t fh
     }
 }
 
+namespace {
+
+inline void readRgbPx(const uint8_t *frame, uint32_t fw, uint32_t x, uint32_t y, PixelFormat fmt,
+                      uint8_t &r, uint8_t &g, uint8_t &b) {
+    if (fmt == PixelFormat::BGRA32) {
+        const size_t o = ((size_t)y * fw + x) * 4;
+        b = frame[o]; g = frame[o + 1]; r = frame[o + 2];
+    } else {
+        const size_t o = ((size_t)y * fw + x) * 3;
+        r = frame[o]; g = frame[o + 1]; b = frame[o + 2];
+    }
+}
+
+// 7-segment occupancy digit classifier (0..9) for crisp Amap sans-serif digits
+int classifyDigitGrid(const std::vector<uint8_t> &bin, int gw, int gh) {
+    if (gw < 4 || gh < 8) return -1;
+    // Narrow vertical stroke is '1'
+    if (gw * 10 <= gh * 3) return 1;
+    auto zoneFill = [&](float x0, float y0, float x1, float y1) -> float {
+        int ix0 = std::max(0, (int)std::floor(x0 * gw));
+        int ix1 = std::min(gw, (int)std::ceil(x1 * gw));
+        int iy0 = std::max(0, (int)std::floor(y0 * gh));
+        int iy1 = std::min(gh, (int)std::ceil(y1 * gh));
+        int hit = 0, tot = 0;
+        for (int y = iy0; y < iy1; y++) {
+            for (int x = ix0; x < ix1; x++) {
+                tot++;
+                if (bin[(size_t)y * gw + x]) hit++;
+            }
+        }
+        return tot > 0 ? (float)hit / (float)tot : 0.0f;
+    };
+    // 7 segments: A(top), B(upper-right), C(lower-right), D(bottom), E(lower-left), F(upper-left), G(mid)
+    const bool A = zoneFill(0.22f, 0.00f, 0.78f, 0.22f) >= 0.30f;
+    const bool B = zoneFill(0.66f, 0.16f, 1.00f, 0.48f) >= 0.28f;
+    const bool C = zoneFill(0.66f, 0.52f, 1.00f, 0.84f) >= 0.28f;
+    const bool D = zoneFill(0.22f, 0.78f, 0.78f, 1.00f) >= 0.30f;
+    const bool E = zoneFill(0.00f, 0.52f, 0.34f, 0.84f) >= 0.28f;
+    const bool F = zoneFill(0.00f, 0.16f, 0.34f, 0.48f) >= 0.28f;
+    const bool G = zoneFill(0.22f, 0.40f, 0.78f, 0.60f) >= 0.30f;
+    const int mask = (A ? 1 : 0) | (B ? 2 : 0) | (C ? 4 : 0) | (D ? 8 : 0) | (E ? 16 : 0) | (F ? 32 : 0) | (G ? 64 : 0);
+    static const int kMasks[10] = {
+        1 | 2 | 4 | 8 | 16 | 32,          // 0
+        2 | 4,                             // 1
+        1 | 2 | 8 | 16 | 64,               // 2
+        1 | 2 | 4 | 8 | 64,                // 3
+        2 | 4 | 32 | 64,                   // 4
+        1 | 4 | 8 | 32 | 64,               // 5
+        1 | 4 | 8 | 16 | 32 | 64,          // 6
+        1 | 2 | 4,                         // 7
+        1 | 2 | 4 | 8 | 16 | 32 | 64,      // 8
+        1 | 2 | 4 | 8 | 32 | 64            // 9
+    };
+    int best = -1, bestDist = 99;
+    for (int d = 0; d < 10; d++) {
+        int diff = mask ^ kMasks[d];
+        int dist = 0;
+        for (int b = 0; b < 7; b++) if (diff & (1 << b)) dist++;
+        if (dist < bestDist) { bestDist = dist; best = d; }
+    }
+    return bestDist <= 1 ? best : -1;
+}
+
+int readNumberInBox(const uint8_t *frame, uint32_t fw, uint32_t fh, PixelFormat fmt,
+                    int x0, int y0, int x1, int y1, bool brightOnDark, int maxDigits) {
+    x0 = std::max(0, x0); y0 = std::max(0, y0);
+    x1 = std::min((int)fw, x1); y1 = std::min((int)fh, y1);
+    const int bw = x1 - x0, bh = y1 - y0;
+    if (bw < 6 || bh < 10) return -1;
+    std::vector<uint8_t> colHit((size_t)bw, 0);
+    std::vector<uint8_t> mask((size_t)bw * bh, 0);
+    for (int y = 0; y < bh; y++) {
+        for (int x = 0; x < bw; x++) {
+            uint8_t r, g, b;
+            readRgbPx(frame, fw, (uint32_t)(x0 + x), (uint32_t)(y0 + y), fmt, r, g, b);
+            const int lum = (77 * r + 150 * g + 29 * b) >> 8;
+            const bool fg = brightOnDark ? (lum >= 165) : (lum <= 95 && std::abs((int)r - (int)g) < 40);
+            if (fg) {
+                mask[(size_t)y * bw + x] = 1;
+                colHit[(size_t)x] = 1;
+            }
+        }
+    }
+    int val = 0, digits = 0;
+    for (int x = 0; x < bw && digits < maxDigits; ) {
+        while (x < bw && !colHit[(size_t)x]) x++;
+        if (x >= bw) break;
+        int sx = x;
+        while (x < bw && colHit[(size_t)x]) x++;
+        int ex = x;
+        if (ex - sx < 3) continue;
+        int ty = bh, by = -1;
+        for (int y = 0; y < bh; y++) {
+            for (int px = sx; px < ex; px++) {
+                if (mask[(size_t)y * bw + px]) {
+                    if (y < ty) ty = y;
+                    if (y > by) by = y;
+                }
+            }
+        }
+        const int gw = ex - sx, gh = by - ty + 1;
+        if (gh < 8 || gh > bh) continue;
+        std::vector<uint8_t> sub((size_t)gw * gh, 0);
+        for (int y = 0; y < gh; y++)
+            for (int px = 0; px < gw; px++)
+                sub[(size_t)y * gw + px] = mask[(size_t)(ty + y) * bw + (sx + px)];
+        const int d = classifyDigitGrid(sub, gw, gh);
+        if (d < 0) return -1;
+        val = val * 10 + d;
+        digits++;
+    }
+    return digits > 0 ? val : -1;
+}
+
+}  // namespace
+
+void extractAmapTrafficAndLimit(const uint8_t *frame, uint32_t fw, uint32_t fh, PixelFormat fmt,
+                                const CardBox *card, TrafficLightResult *tlOut, SpeedLimitResult *slOut) {
+    if (tlOut) *tlOut = TrafficLightResult();
+    if (slOut) *slOut = SpeedLimitResult();
+    if (!frame || fw < 320 || fh < 180) return;
+
+    // 1. Traffic-light pill scan: right of guidance card in upper half (LHD) or left of card (RHD)
+    if (tlOut) {
+        const bool isRhd = (card && card->side == 2);
+        const int sx0 = isRhd ? (int)(fw * 0.25f) : (int)(fw * 0.42f);
+        const int sx1 = isRhd ? (int)(fw * 0.58f) : (int)(fw * 0.78f);
+        const int sy0 = (int)(fh * 0.04f);
+        const int sy1 = (int)(fh * 0.34f);
+        int bestHits = 0, bestX = 0, bestY = 0;
+        const char *bestCol = "";
+        for (int y = sy0; y < sy1; y += 6) {
+            for (int x = sx0; x < sx1; x += 6) {
+                uint8_t r, g, b;
+                readRgbPx(frame, fw, (uint32_t)x, (uint32_t)y, fmt, r, g, b);
+                const char *col = "";
+                if (r >= 205 && g <= 85 && b <= 95) col = "red";
+                else if (g >= 185 && r <= 90 && b <= 145) col = "green";
+                else if (r >= 215 && g >= 145 && b <= 75) col = "amber";
+                if (!*col) continue;
+                int hits = 0, darkRing = 0;
+                for (int dy = -12; dy <= 12; dy += 3) {
+                    for (int dx = -12; dx <= 12; dx += 3) {
+                        int px = x + dx, py = y + dy;
+                        if (px < 0 || py < 0 || px >= (int)fw || py >= (int)fh) continue;
+                        uint8_t pr, pg, pb;
+                        readRgbPx(frame, fw, (uint32_t)px, (uint32_t)py, fmt, pr, pg, pb);
+                        const bool same = (col[0] == 'r') ? (pr >= 190 && pg <= 95 && pb <= 105)
+                            : (col[0] == 'g' ? (pg >= 170 && pr <= 100 && pb <= 155)
+                                             : (pr >= 200 && pg >= 135 && pb <= 85));
+                        if (same) hits++;
+                    }
+                }
+                // Verify dark capsule surrounding the lamp
+                for (int dx = -22; dx <= 28; dx += 10) {
+                    int px = x + dx, py = y - 18;
+                    if (px >= 0 && py >= 0 && px < (int)fw && py < (int)fh) {
+                        uint8_t pr, pg, pb;
+                        readRgbPx(frame, fw, (uint32_t)px, (uint32_t)py, fmt, pr, pg, pb);
+                        if (((77 * pr + 150 * pg + 29 * pb) >> 8) <= 68) darkRing++;
+                    }
+                }
+                if (hits >= 18 && darkRing >= 3 && hits > bestHits) {
+                    bestHits = hits; bestX = x; bestY = y; bestCol = col;
+                }
+            }
+        }
+        if (bestHits >= 18 && *bestCol) {
+            const int sec = readNumberInBox(frame, fw, fh, fmt, bestX + 14, bestY - 18, bestX + 76, bestY + 18, true, 3);
+            if (sec >= 0 && sec <= 199) {
+                tlOut->active = true;
+                tlOut->color = bestCol;
+                tlOut->seconds = sec;
+            }
+        }
+    }
+
+    // 2. Amap Speed-Limit red-ring white-disc badge scan (right edge / lower-right map corner)
+    if (slOut) {
+        const int lx0 = (int)(fw * 0.72f), lx1 = (int)(fw * 0.96f);
+        const int ly0 = (int)(fh * 0.12f), ly1 = (int)(fh * 0.88f);
+        for (int y = ly0; y < ly1 && !slOut->active; y += 8) {
+            for (int x = lx0; x < lx1 && !slOut->active; x += 8) {
+                uint8_t r, g, b;
+                readRgbPx(frame, fw, (uint32_t)x, (uint32_t)y, fmt, r, g, b);
+                if (r < 205 || g < 205 || b < 205) continue; // white disc center
+                int redRing = 0;
+                const int offs[4][2] = {{0, -24}, {0, 24}, {-24, 0}, {24, 0}};
+                for (int k = 0; k < 4; k++) {
+                    int px = x + offs[k][0], py = y + offs[k][1];
+                    if (px < 0 || py < 0 || px >= (int)fw || py >= (int)fh) continue;
+                    uint8_t pr, pg, pb;
+                    readRgbPx(frame, fw, (uint32_t)px, (uint32_t)py, fmt, pr, pg, pb);
+                    if (pr >= 190 && pg <= 85 && pb <= 90) redRing++;
+                }
+                if (redRing >= 3) {
+                    const int spd = readNumberInBox(frame, fw, fh, fmt, x - 20, y - 16, x + 20, y + 16, false, 3);
+                    if (spd >= 20 && spd <= 120 && spd % 10 == 0) {
+                        slOut->active = true;
+                        slOut->limitKmh = spd;
+                    }
+                }
+            }
+        }
+    }
+}
+
 }  // namespace cockpit_vision

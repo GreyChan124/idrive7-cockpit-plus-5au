@@ -1419,7 +1419,10 @@ class MediaTracker {
             });
             return;
         }
-        if (mode !== 'nometa' && (this._pendingDecode || this._coverFileInFlight)) {
+        const curGen = this._trackGen || 0;
+        const decodeForCurrent = Boolean(this._pendingDecode && (this._pendingDecode.trackGen === undefined || this._pendingDecode.trackGen === curGen));
+        const fileForCurrent = Boolean(this._coverFileInFlight && (this._coverFileGen === undefined || this._coverFileGen === curGen));
+        if (mode !== 'nometa' && (decodeForCurrent || fileForCurrent)) {
             this._emitCoverDiag({
                 ev: 'refetch_skip',
                 ownerInst: targetInst,
@@ -1840,6 +1843,7 @@ class MediaTracker {
         }
         const fseq = ++this._coverFileSeq;
         this._coverFileInFlight = true;
+        this._coverFileGen = reqGen;
         this._coverFileOwner = owner;
         this._coverFilePath = rawPath;
         if (this._coverFileRetryTimer) {
@@ -1872,6 +1876,9 @@ class MediaTracker {
                 if (err || !st || !st.isFile() || st.size <= 0 || st.size > MAX_BYTES || isFileReqStale()) {
                     if (isFileReqStale()) {
                         if (fseq === this._coverFileSeq) { this._coverFileInFlight = false; this._coverFileOwner = ''; this._coverFilePath = ''; }
+                        if (!this._stopped && !this.cover && this._coverPending && reqGen !== (this._trackGen || 0)) {
+                            this._scheduleCoverRefetch({ inst: this._activeMpInst || '' });
+                        }
                         return;
                     }
                     if (canDecodeFallback && candidate.indexOf('%') >= 0) {

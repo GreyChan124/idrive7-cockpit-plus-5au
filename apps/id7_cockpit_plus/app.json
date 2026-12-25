@@ -2,7 +2,7 @@
   "id": "id7_cockpit_plus",
   "title": "Cockpit+",
   "description": "Cockpit+ for BMW iDrive 7 (KOMBI4 + HUD): calibrated KOMBI4 bezel SDF FullView with 340/7 halo & custom fade width, symmetric Center Small Map (0x203), Pure Stock 0x100+0x200 mode, smooth BC card cycling, camera-clearance turn card & ETA pill, and bold HUD navigation",
-  "version": "0.10.7",
+  "version": "0.10.8",
   "autostart": true,
   "license": "GPL-3.0-only",
   "vendor": "idrive7-cockpit-plus",
@@ -183,8 +183,8 @@
   "mguHmi": ["ID7"],
   "requires": {
     "cluster-render": "2.9.12",
-    "waze-on-cluster": "2.9.16",
-    "cockpit-fullview": "1.2.24"
+    "waze-on-cluster": "2.9.17",
+    "cockpit-fullview": "1.2.25"
   },
   "signals": {
     "de.bmw.infotainment.controlelements.FrontCCU": {
@@ -1088,6 +1088,60 @@
           "Off"
         ]
       ]
+    },
+    {
+      "key": "customMinimalCluster",
+      "label": "Minimal cluster (Media + Efficiency only)",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "key": "hudLayoutV2",
+      "label": "HUD 2A split layout",
+      "type": "choice",
+      "default": "split_2a",
+      "options": [
+        [
+          "split_2a",
+          "2A Split (Left turn + Right big map)"
+        ],
+        [
+          "classic",
+          "Classic (Original right stack)"
+        ]
+      ]
+    },
+    {
+      "key": "hudMapSize",
+      "label": "HUD minimal map size",
+      "type": "choice",
+      "default": "xlarge",
+      "options": [
+        [
+          "standard",
+          "Standard (224x168)"
+        ],
+        [
+          "large",
+          "Large (248x192)"
+        ],
+        [
+          "xlarge",
+          "Extra Large (264x212)"
+        ]
+      ]
+    },
+    {
+      "key": "hudTrafficLight",
+      "label": "Amap traffic light (HUD countdown + green flash)",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "key": "amapSpeedLimit",
+      "label": "Amap synced speed limit sign",
+      "type": "bool",
+      "default": true
     },
     {
       "key": "hudJunctionTriggerM",

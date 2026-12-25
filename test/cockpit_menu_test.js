@@ -273,7 +273,7 @@ module.exports = async function testMenu(save) {
             assert.strictEqual(display.barH(), 0, 'STUDIO barH() must be 0');
             assert(display.headMax >= 720, 'v0.9.53: header opaque mask must be >= 720px to hide localized RHMI title');
             const ring = display._ring();
-            assert.strictEqual(ring.length, 6, 'home knob ring must contain only the 6 visible items, got: ' + ring.map(r=>r.k).join(','));
+            assert.strictEqual(ring.length, 7, 'home knob ring must contain only the 7 visible items, got: ' + ring.map(r=>r.k).join(','));
             assert(!ring.some(r => r.k.indexOf('bar:ST_') === 0), 'hidden ST_* buttons must not appear in knob ring');
             // v0.9.53: controller:true CCU routes directly into cockpit_menu -> rapid burst + auto-paging + parent focus memory + 1-level WEST back
             assert(typeof onCcuFn === 'function', 'cockpit_menu must register controller.onInput');
