@@ -2114,6 +2114,7 @@ class SignalHub {
                     const eRange = v.electricRange !== undefined ? v.electricRange : v.rangeElectric;
                     if (typeof eRange === 'number' && isFinite(eRange) && eRange >= 0 && eRange < 500) {
                         this.live.erangeKm = eRange;
+                        this.live.erangeFromHv = true;
                     }
                     // G30 SOME/IP: HighVoltageStorageInfoToExternalWrapper carries dynamic present / maximal energy
                     const pres = v.energyDischargeHighVoltageStoragePresentDynamic;
@@ -2467,8 +2468,11 @@ class SignalHub {
             displayRangeElectricVehicle: (v) => {
                 const rawEr = v && typeof v === 'object' ? v.displayRangeElectricVehicle : v;
                 if (isValidU12(rawEr)) {
-                    const inMiles = this.resolvedUnits().distUnit === 'mi';
-                    this.live.erangeKm = inMiles ? rawEr * 1.609344 : rawEr;
+                    this.live.rawDisplayErange = rawEr;
+                    if (!this.live.erangeFromHv) {
+                        const inMiles = this.resolvedUnits().distUnit === 'mi';
+                        this.live.erangeKm = inMiles ? rawEr * 1.609344 : rawEr;
+                    }
                     markReal();
                 }
             },
@@ -3237,6 +3241,10 @@ class SignalHub {
                 entry.tempC = tc !== null ? tc : undefined;
             }
         }
+        if (this.live.rawDisplayErange !== undefined && !this.live.erangeFromHv) {
+            const inMiles = this.resolvedUnits().distUnit === 'mi';
+            this.live.erangeKm = inMiles ? this.live.rawDisplayErange * 1.609344 : this.live.rawDisplayErange;
+        }
     }
 
     _updateTpms(kind, v) {
@@ -3877,7 +3885,7 @@ class SignalHub {
         const localClockOffsetMin = (typeof l.carClockOffsetMin === 'number' && isFinite(l.carClockOffsetMin))
             ? l.carClockOffsetMin : null;
         const juncTriggerM = Number(this.ctx.settings && this.ctx.settings.get('hudJunctionTriggerM')) || 350;
-        const hudNav = this.navTracker.snapshot(now, undefined, localClockOffsetMin, juncTriggerM);
+        const hudNav = this.navTracker.snapshot(now, undefined, localClockOffsetMin, juncTriggerM, speedKmh);
         const navRouteActive = hudNav.routeActive;
         const navHasLanes = hudNav.hasLanes;
         const charging = computeChargingState(this.chargingRaw, {

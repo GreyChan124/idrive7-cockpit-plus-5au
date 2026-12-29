@@ -3947,6 +3947,7 @@ function inBox(x, y, box) {
         const nt = new NavTracker();
         const wall0 = Date.UTC(2026, 5, 1, 4, 0, 0);
         nt.feedField('carplay', 'projectedGuidanceActive', true, 1000);
+        nt.feedField('carplay', 'projectedGuidanceActive', true, 1000);
         nt.feedField('guidance', 'guidingProvider', 'CAR_PLAY', 1000);
         nt.feedField('phone', 'waypoints', [{ travelTime: 60, formattedDistance: { rawDistance: 500 }, estimatedArrivalTime: { hour: 12, minute: 30 } }], 1000);
         nt.feedField('guidance', 'nextIntersection', { distance: { distance: '120', unit: 'METER' }, intersection: { elements: [{ text: 'Main St' }] } }, 1000);
@@ -5160,6 +5161,7 @@ function inBox(x, y, box) {
         // 2. nav_tracker <= 150m trigger + post-turn hold + straight-on / BMW non-trigger
         const nt = new NavTracker();
         nt.feedField('carplay', 'projectedGuidanceActive', { projectedGuidanceActive: true }, 1000);
+        nt.feedField('carplay', 'projectedGuidanceActive', true, 1000);
         nt.feedField('guidance', 'guidingProvider', 'CAR_PLAY', 1000);
         nt.feedEvents({
             viewContent: [{
@@ -6231,6 +6233,7 @@ function inBox(x, y, box) {
         // 2. Configurable junction trigger distance (default 350m, custom 150m / 500m)
         const nt = new NavTracker();
         nt.feedField('carplay', 'projectedGuidanceActive', { projectedGuidanceActive: true }, 1000);
+        nt.feedField('carplay', 'projectedGuidanceActive', true, 1000);
         nt.feedField('guidance', 'guidingProvider', 'CAR_PLAY', 1000);
         nt.feedEvents({
             viewContent: [{
@@ -8678,10 +8681,10 @@ function inBox(x, y, box) {
         assert.strictEqual(mg.visible, true, 'offline-changed GPU marquee must reveal once drained');
         rReal.close();
 
-        // 8. app.json must keep default 192 MB budget (no memoryKB override), brakeIndicator default 'off', and synced 0.10.12 / 1.2.26 / 2.9.18 versions
+        // 8. app.json must keep default 192 MB budget (no memoryKB override), brakeIndicator default 'off', and synced 0.10.13 / 1.2.26 / 2.9.18 versions
         const appSpec2 = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
         assert.strictEqual(appSpec2.memoryKB, undefined, 'app.json must NOT set memoryKB override');
-        assert.strictEqual(appSpec2.version, '0.10.12', 'app.json version must be 0.10.12');
+        assert.strictEqual(appSpec2.version, '0.10.13', 'app.json version must be 0.10.13');
         assert.strictEqual(appSpec2.requires['cockpit-fullview'], '1.2.26', 'app.json must require cockpit-fullview 1.2.26');
         assert.strictEqual(appSpec2.requires['waze-on-cluster'], '2.9.18', 'app.json must require waze-on-cluster 2.9.18');
         const smartAlertsItem = appSpec2.settings.find((it) => it && it.key === 'smartAlerts');
@@ -10783,6 +10786,218 @@ function inBox(x, y, box) {
         } finally {
             fs.rmSync(tmp, { recursive: true, force: true });
         }
+    });
+
+    await test('MediaTracker cover refetch/trackGen/rapid-switch & SignalHub displayRange unit recompute', async () => {
+        const { MediaTracker } = require(path.join(APP_DIR, 'media_tracker'));
+        const { SignalHub } = require(path.join(APP_DIR, 'signals'));
+        const { Canvas: KitCanvas } = require(path.join(ROOT, 'vendor', 'cauliflowermossgrape-idrive7-apps', 'kit', 'runtime', 'canvas'));
+
+        const cvA = new KitCanvas(32, 32); cvA.fillRect(0, 0, 32, 32, '#ee2222');
+        const pngA = cvA.png();
+        const cvB = new KitCanvas(32, 32); cvB.fillRect(0, 0, 32, 32, '#2222ee');
+        const pngB = cvB.png();
+
+        // 1. Rapid track switch right after previous cover arrival must keep _coverPending = true
+        const mt = new MediaTracker({});
+        mt.feedMediaPlayerState(1, 900, 'CarPlayMedia');
+        mt.feedHmiMetadata({ firstLineText: 'Song 1', secondLineText: 'Artist 1', firstLineType: 'TRACK', secondLineType: 'ARTIST', trackId: 1 }, 1000);
+        mt.feedHmiCoverArt({ coverArt: pngA, totalSize: pngA.length, offset: 0, coverArtId: 1, trackId: 1 }, true);
+        assert.ok(mt.cover && !mt._coverPending, 'initial cover committed');
+        mt.feedMediaPlayerMetadata([{ key: 3, value: 'Song 2' }, { key: 5, value: 'Artist 2' }], 1200, 'CarPlayMedia');
+        assert.strictEqual(mt._coverPending, true, 'explicit mp_meta switch within 1.2s of old cover must re-arm _coverPending');
+
+        // 2. Stale _pendingDecode (older trackGen) must NOT block _scheduleCoverRefetch for new track
+        mt._pendingDecode = { inst: 'CarPlayMedia', key: 'old', trackSig: 'x|y', buf: pngA, seq: 99, trackGen: mt._trackGen };
+        mt._markTrackChanged('hmi_meta');
+        let diagSkipped = false;
+        mt._emitCoverDiag = (e) => { if (e && e.ev === 'refetch_skip' && e.rejectReason === 'inflight') diagSkipped = true; };
+        mt._scheduleCoverRefetch();
+        assert.strictEqual(diagSkipped, false, 'stale _pendingDecode from previous trackGen must not block refetch');
+
+        // 3. Same artist + same album + changed coverBytes must update cover & mark track changed
+        const mt2 = new MediaTracker({});
+        mt2.feedMediaPlayerMetadata([{ key: 3, value: 'T1' }, { key: 5, value: 'SameArt' }, { key: 7, value: 'SameAlb' }, { key: 18, value: pngA }], 1000, 'CarPlayMedia');
+        mt2._applyCoverBytes('mp:CarPlayMedia', pngA, true, 'CarPlayMedia');
+        assert.strictEqual(mt2.cover.d[0], 238);
+        const gen1 = mt2._trackGen;
+        mt2.feedMediaPlayerMetadata([{ key: 3, value: 'T2' }, { key: 5, value: 'SameArt' }, { key: 7, value: 'SameAlb' }, { key: 18, value: pngB }], 2000, 'CarPlayMedia');
+        assert.ok(mt2._trackGen > gen1, 'changed coverBytes on same artist/album must bump _trackGen');
+        mt2.stop();
+        mt.stop();
+
+        // 4. SignalHub: displayRangeElectricVehicle received before UnitBN2020 must recompute when km unit arrives
+        const watchMap = {};
+        const mockCtx = {
+            log: { info: () => {}, warn: () => {}, error: () => {} },
+            settings: { values: { unitSystem: 'auto', demo: 'off' }, get: (k) => mockCtx.settings.values[k] },
+            signals: {
+                watch: (iface, inst, handlers) => {
+                    watchMap[iface] = Object.assign(watchMap[iface] || {}, handlers);
+                    return Promise.resolve({ stop: () => {} });
+                },
+                loadConfig: () => null,
+            },
+            spec: { config: { dids: {} } },
+        };
+        const hub = new SignalHub(mockCtx, { noDiag: true });
+        hub.start();
+        hub.carUnitsRaw.bn = { unitOfMeasurementDistance: 2 }; // temporarily mi
+        watchMap['de.bmw.infotainment.KombiIF'].displayRangeElectricVehicle({ displayRangeElectricVehicle: 369 });
+        assert.ok(Math.round(hub.live.erangeKm) === 594, '369 mi converts to ~594 km while unit is mi');
+        watchMap['de.bmw.infrastructure.EnvironmentalInformation'].UnitBN2020({ unitOfMeasurementDistance: 1 }); // km arrives
+        assert.strictEqual(hub.live.erangeKm, 369, 'UnitBN2020 km arrival must recompute rawDisplayErange back to 369 km');
+        hub.stop();
+    });
+
+    await test('HUD nav 7 optimizations: traffic chip fusion, speed interp, split_2a CID junc, ETA, zero-jump lanes, junc mask cache & multi-turn hold break', async () => {
+        const { OverlayRenderer } = require(path.join(APP_DIR, 'overlay_renderer'));
+        const { NavTracker } = require(path.join(APP_DIR, 'nav_tracker'));
+        const { drawHudNav, NW: HUD_NAV_W } = require(path.join(APP_DIR, 'hud_nav_renderer'));
+        const { Canvas: KitCanvas } = require(path.join(ROOT, 'vendor', 'cauliflowermossgrape-idrive7-apps', 'kit', 'runtime', 'canvas'));
+        const { setLanguage } = require(path.join(ROOT, 'vendor', 'cauliflowermossgrape-idrive7-apps', 'kit', 'runtime', 'i18n'));
+        const appJson = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
+
+        setLanguage('en');
+
+        // 1. P0-1: _paintHudTrafficInfo fuses overspeed into limit pill and never drops overspeed alert
+        const rend = new OverlayRenderer({ log: { info: () => {}, warn: () => {}, error: () => {} } });
+        const tiCv = new KitCanvas(244, 26);
+        rend._paintHudTrafficInfo(
+            tiCv,
+            { color: 'red', seconds: 18 },
+            { limitKmh: 80 },
+            true,
+            { active: true, tone: 'amber', state: 'slow' },
+            'Ease Off',
+            { active: true, level: 2, limitKmh: 80, overKmh: 15 },
+            { active: true, level: 'ok', arriveKm: 42, type: 'ice', arriveSocPct: null },
+            { distUnit: 'km' },
+            1
+        );
+        // Must have red/high-contrast pixels painted inside limit pill (and no silent drop of overspeed)
+        let redPx = 0;
+        for (let i = 0; i < tiCv.d.length; i += 4) {
+            if (tiCv.d[i + 3] > 180 && tiCv.d[i] >= 150 && tiCv.d[i + 1] < 80) redPx++;
+        }
+        assert.ok(redPx > 40, 'overspeed state must remain visibly highlighted when traffic chips are crowded');
+
+        // 2. P0-2 & P2-7: NavTracker speed interpolation <=150m & consecutive turn interrupts 6s junction hold
+        const nt = new NavTracker({ crStatusPath: '/nonexistent/cr', wazeStatusPath: '/nonexistent/waze' });
+        nt.feedField('guidance', 'guidanceState', 'ACTIVE', 1000);
+        nt.feedField('carplay', 'projectedGuidanceActive', true, 1000);
+        nt.feedField('guidance', 'guidingProvider', 'CAR_PLAY', 1000);
+        nt.feedEvents({
+            GuidanceEventListError: 'NO_ERROR',
+            viewContent: [{
+                eventsInView: [{
+                    turn: { uid: 't1', turnType: 'TURN_RIGHT', formattedDistance: { distance: '100', unit: 'METER' }, distanceToDestination: 5000 },
+                }],
+            }],
+        }, 1000);
+        const snapBase = nt.snapshot(10000, 1000, null, 350, 72);
+        assert.strictEqual(snapBase.show.dist, '100');
+        // 500ms later at 72 km/h (20 m/s) -> ~90 m
+        const snapInterp = nt.snapshot(10500, 1500, null, 350, 72);
+        assert.strictEqual(snapInterp.show.dist, '90', 'speed interpolation must smoothly reduce remaining meters');
+        // Trigger 6s hold after passing t1 (dist<=45 -> dist jumps), then immediately switch to new close turn t2
+        nt.feedEvents({
+            GuidanceEventListError: 'NO_ERROR',
+            viewContent: [{ eventsInView: [{ turn: { uid: 't1', turnType: 'TURN_RIGHT', formattedDistance: { distance: '20', unit: 'METER' } } }] }],
+        }, 2000);
+        nt.snapshot(12000, 2000, null, 350, 50);
+        nt.feedEvents({
+            GuidanceEventListError: 'NO_ERROR',
+            viewContent: [{ eventsInView: [{ branch: { uid: 't1_next', branchType: 'HIGHWAY_OUT_LEFT', formattedDistance: { distance: '800', unit: 'METER' } } }] }],
+        }, 2500);
+        const snapHold = nt.snapshot(12500, 2500, null, 350, 50);
+        assert.ok(nt.junctionHoldUntilMs > 2500, 'passing t1 should set 6s hold');
+        assert.strictEqual(snapHold.junctionTrigger, true);
+        // Now a brand new non-straight turn t2 appears within triggerM (120m <= 350m): hold must break immediately
+        nt.feedEvents({
+            GuidanceEventListError: 'NO_ERROR',
+            viewContent: [{ eventsInView: [{ roundabout: { uid: 't2', exitNumber: 2, formattedDistance: { distance: '120', unit: 'METER' } } }] }],
+        }, 3000);
+        nt.snapshot(13000, 3000, null, 350, 50);
+        assert.strictEqual(nt.junctionHoldUntilMs, 0, 'new close non-straight turn must interrupt prior junctionHoldUntilMs');
+
+        // 3. P1-3 & P1-4: app.json has 'eta' option on hudLine1/2/3 & _paintHud renders ETA
+        for (const k of ['hudLine1', 'hudLine2', 'hudLine3']) {
+            const opt = appJson.settings.find((x) => x.key === k);
+            assert.ok(opt && opt.options.some((o) => o[0] === 'eta'), k + ' must expose eta option');
+        }
+        const hudCv = new KitCanvas(268, 100);
+        rend._paintHud(
+            hudCv,
+            ['off', 'off', 'eta'],
+            { value: '5.2', unit: 'mi/kWh', bolt: false }, '#ffffff', '#88aaff', '10kW', '#ffffff', false, 'D3',
+            { speedKmh: 80, soc: 70, oilTempC: 90, coolantTempC: 90 },
+            { isEv: false, isCold: false },
+            { distUnit: 'km', tempUnit: 'c' },
+            0, 0, false, null, true, false, 0,
+            { text: '18:45', remainMeters: 12400 }, false
+        );
+        let etaRowPx = 0;
+        for (let py = 78; py < 99; py++) {
+            for (let px = 0; px < 268; px++) {
+                if (hudCv.d[(py * 268 + px) * 4 + 3] > 0) etaRowPx++;
+            }
+        }
+        assert.ok(etaRowPx > 60, 'hudLine3=eta must render ETA row');
+
+        // 4. P1-3: split_2a extends to CID 3D junction & non-split_2a wide strip when hud_main/headway off
+        const cidJuncRgba = new Uint8Array(200 * 150 * 4);
+        cidJuncRgba.fill(180);
+        const mSplitCid = {
+            profile: { isEv: false, vehicleType: 'ice', isCold: false },
+            units: { distUnit: 'km', tempUnit: 'c', speedUnit: 'km/h' },
+            cidVision: {
+                app: 'amap',
+                junction: { active: true, rgba: cidJuncRgba, w: 200, h: 150, hash: 'j1' },
+            },
+            telemetry: {
+                speedKmh: 60, stage: 'D', driveMode: 'comfort',
+                hudNav: {
+                    routeActive: true, guide: 'CAR_PLAY', hasLanes: false, junctionTrigger: false,
+                    show: { kind: 'turn', dir: 'RIGHT', dist: '150', unit: 'm', road: 'Long Avenue Name' },
+                },
+            },
+            settings: {
+                enabled: true, hudNavMode: 'own_nav_plus_cluster', hudJunctionMode: 'auto',
+                hudLayoutV2: 'split_2a', hudMapSize: 'xlarge', hudLine1: 'off', hudLine2: 'off', hudLine3: 'off',
+            },
+        };
+        rend.render(mSplitCid, mSplitCid.settings, 5000);
+        assert.strictEqual(rend.lastSummary.hudCidJuncActive, true);
+        assert.ok(rend.layers.hud_nav.rect.x <= 160 && rend.layers.hud_junction.rect.w >= 256,
+            'split_2a must apply side-by-side layout to CID 3D junction');
+
+        // 5. P1-5: zero-jump arrow & distance anchor between nL=0 and nL>0 in drawHudNav
+        const cNoLane = new KitCanvas(HUD_NAV_W, 220);
+        const cWithLane = new KitCanvas(HUD_NAV_W, 220);
+        const baseNav = { kind: 'turn', dir: 'LEFT', dist: '350', unit: 'm' };
+        const laneNav = Object.assign({}, baseNav, {
+            lanes: { lanes: [{ follow: 'LEFT', follows: ['LEFT'], others: [], hi: true, info: 'NONE' }], rec: 0, markers: ['SOLID', 'SOLID'] },
+        });
+        drawHudNav(cNoLane, baseNav, { hideRoad: true });
+        drawHudNav(cWithLane, laneNav, { hideRoad: true });
+        let topDiff = 0;
+        for (let py = 0; py < 140; py++) {
+            for (let px = 0; px < HUD_NAV_W; px++) {
+                const i = (py * HUD_NAV_W + px) * 4 + 3;
+                if (Math.abs(cNoLane.d[i] - cWithLane.d[i]) > 10) topDiff++;
+            }
+        }
+        assert.strictEqual(topDiff, 0, 'arrow and distance pixels (y<140) must be bit-identical across lane/no-lane toggle');
+
+        // 6. P2-6: _getHudJuncCornerMask cache hit & bilinear _paintHudJunction
+        const mask1 = rend._getHudJuncCornerMask(204, 144, 12);
+        const mask2 = rend._getHudJuncCornerMask(204, 144, 12);
+        assert.strictEqual(mask1, mask2, 'rounded-corner alpha mask must be cached');
+        const jCv = new KitCanvas(204, 144);
+        rend._paintHudJunction(jCv, { rgba: cidJuncRgba, w: 200, h: 150 });
+        assert.strictEqual(jCv.d[3], 0, 'top-left corner outside radius must remain transparent');
+        assert.strictEqual(jCv.d[(72 * 204 + 102) * 4 + 3], 248, 'center pixel alpha must be 248');
     });
 
     console.log('\nAll ' + passed + ' tests passed.');

@@ -17,6 +17,12 @@ For the original features, installation steps and known issues, see the [officia
 ## Feature List (newest first)
 
 <!-- FEATURE_LIST_START -->
+### v0.10.13
+
+- **Album cover stability fix**: tighten `trackGen` generation checks on cover decode/refetch, detect inline `coverBytes` hash changes, and clear stale covers on timeout during rapid track switches.
+- **Electric remaining range fix**: prioritize native HV `electricRange` over `displayRangeElectricVehicle` fallback and recompute unit conversions dynamically when display units change.
+- **HUD navigation optimizations**: improve traffic chip fusion, speed interpolation, split_2a cluster junction view, ETA display, zero-jump lane guidance, junction mask caching, multi-turn hold breaking, and add `ETA / Remain dist` option to HUD lines.
+
 ### v0.10.12
 
 - **Fix graphical settings menu fallback**: expose `tripTracker` from `createBackgroundRuntime` to the foreground STUDIO menu in `main.js`, fixing the v0.10.11 `ReferenceError` that fell back to the classic list menu when focusing "My Custom (5AU & HUD)".

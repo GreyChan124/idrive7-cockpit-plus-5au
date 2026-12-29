@@ -696,7 +696,7 @@ function drawHudNav(cv, m, opts) {
         // Complete compact HUD turn strip ([Arrow] + [Distance + Unit + ExitBadge] / [Road Name]) shown above HUD junction view
         const hideRoadStrip = Boolean(o.hideRoad);
         const badgeStrip = !hideRoadStrip && m.exitBadge ? cleanDisplayText(m.exitBadge) : '';
-        const shieldsStrip = (!hideRoadStrip && Array.isArray(m.shields)) ? m.shields.filter((s) => s && s.num).slice(0, 1) : [];
+        const shieldsStrip = (!hideRoadStrip && Array.isArray(m.shields)) ? m.shields.filter((s) => s && s.num).slice(0, 2) : [];
         const roadStrip = !hideRoadStrip && m.road ? cleanDisplayText(m.road) : '';
         // A hidden street leaves its row clear without moving the distance.
 
@@ -744,10 +744,10 @@ function drawHudNav(cv, m, opts) {
                 drawExitBadge(cv, badgeStrip, curX, tallStrip ? 39 : 34, badgeH, badgeFs);
                 curX += bw + 6;
             }
-            if (shieldsStrip.length) {
-                const sw = measureRoadShield(cv, shieldsStrip[0], 24);
+            for (let si = 0; si < shieldsStrip.length; si++) {
+                const sw = measureRoadShield(cv, shieldsStrip[si], 24);
                 if (curX + sw + 6 < cv.w - 30) {
-                    drawRoadShield(cv, shieldsStrip[0], curX, tallStrip ? 38 : 33, 24);
+                    drawRoadShield(cv, shieldsStrip[si], curX, tallStrip ? 38 : 33, 24);
                     curX += sw + 6;
                 }
             }
@@ -841,104 +841,75 @@ function drawHudNav(cv, m, opts) {
         }
         return true;
     }
+    const nextRow = (nL > 0 && m.lanes && m.lanes.next && m.lanes.next.lanes && m.lanes.next.lanes.length > 0) ? m.lanes.next : null;
+    const anim = (nL > 0 && m.lanes && m.lanes.anim && typeof m.lanes.anim.t === 'number' && m.lanes.anim.t >= 0 && m.lanes.anim.t < 1)
+        ? m.lanes.anim : null;
+    const stackedLayout = Boolean(nextRow || anim);
+
+    const topLaneCy = 152;
+    const botLaneCy = stackedLayout ? (cv.h - 34) : (cv.h - 38);
+    const animSingleBlend = (anim && !nextRow)
+        ? (1 - Math.pow(1 - Math.max(0, Math.min(1, (anim.t - 0.15) / 0.85)), 3))
+        : 0;
+    const heroTop = hasInlineHeader ? 48 : 6;
+    const stackedHeroBot = topLaneCy - 18;
+    const singleHeroBot = (cv.h - 38) - 30;
+    const heroBot = stackedLayout
+        ? Math.round(stackedHeroBot + (singleHeroBot - stackedHeroBot) * animSingleBlend)
+        : singleHeroBot;
+    // Keep identical left-arrow + right-distance anchor regardless of whether lanes are present (zero-jump transition)
+    const arrowCx = 62;
+    const arrowCy = Math.round((heroTop + heroBot) / 2);
+    const stackedScale = hasInlineHeader ? 1.06 : 1.22;
+    const singleScale = hasInlineHeader ? 1.28 : 1.48;
+    const arrowScale = stackedLayout
+        ? (stackedScale + (singleScale - stackedScale) * animSingleBlend)
+        : singleScale;
+    drawArrow(cv, m, arrowCx, arrowCy, o.smallTurn ? Math.min(0.96, arrowScale) : arrowScale, col, dim);
+
+    const rx = 126;
+    const rMax = cv.w - rx - 6;
+    if (rawDist) {
+        let dSz = stackedLayout ? 44 : 48;
+        let uSz = stackedLayout ? 22 : 24;
+        let uW = unit ? cv.textWidth(unit, uSz, UOPTS) : 0;
+        let dW = cv.textWidth(rawDist, dSz, DOPTS);
+        if (dW + (uW ? 6 + uW : 0) > rMax) {
+            dSz = stackedLayout ? 38 : 42;
+            uSz = stackedLayout ? 20 : 22;
+            uW = unit ? cv.textWidth(unit, uSz, UOPTS) : 0;
+            dW = cv.textWidth(rawDist, dSz, DOPTS);
+        }
+        const inlineFits = dW + (uW ? 6 + uW : 0) <= rMax;
+        if (inlineFits) {
+            const dy = th ? (arrowCy - 8) : (arrowCy + 14);
+            const drawnW = textOutline(cv, rawDist, rx, dy, dSz, col, DOPTS);
+            if (unit) textOutline(cv, unit, rx + drawnW + 6, dy - 2, uSz, unitCol, UOPTS);
+        } else {
+            const dFit = fitAscii(cv, rawDist, 40, rMax, DOPTS);
+            const dyTop = th ? (arrowCy - 16) : (arrowCy - 2);
+            textOutline(cv, dFit, rx, dyTop, 40, col, DOPTS);
+            if (unit) textOutline(cv, unit, rx, dyTop + 24, 21, unitCol, UOPTS);
+        }
+    }
+
+    if (th) {
+        const ty = arrowCy + (stackedLayout ? 34 : 40);
+        const thenW = textOutline(cv, tr('then'), rx, ty, stackedLayout ? 18 : 19, unitCol, ROPTS);
+        const ax = rx + thenW + 20;
+        drawArrow(cv, th, ax, ty - 7, 0.42, col, dim);
+        if (thGap) {
+            const gFit = fitAscii(cv, thGap, stackedLayout ? 18 : 19, Math.max(24, cv.w - (ax + 18) - 4), ROPTS);
+            if (gFit) textOutline(cv, gFit, ax + 18, ty, stackedLayout ? 18 : 19, col, ROPTS);
+        }
+    }
+
     if (nL > 0) {
-        const nextRow = (m.lanes && m.lanes.next && m.lanes.next.lanes && m.lanes.next.lanes.length > 0) ? m.lanes.next : null;
-        const anim = (m.lanes && m.lanes.anim && typeof m.lanes.anim.t === 'number' && m.lanes.anim.t >= 0 && m.lanes.anim.t < 1)
-            ? m.lanes.anim : null;
-        const stackedLayout = Boolean(nextRow || anim);
-
-        const topLaneCy = 152;
-        const botLaneCy = stackedLayout ? (cv.h - 34) : (cv.h - 38);
-        const animSingleBlend = (anim && !nextRow)
-            ? (1 - Math.pow(1 - Math.max(0, Math.min(1, (anim.t - 0.15) / 0.85)), 3))
-            : 0;
-        const heroTop = hasInlineHeader ? 48 : 6;
-        const stackedHeroBot = topLaneCy - 18;
-        const singleHeroBot = (cv.h - 38) - 30;
-        const heroBot = stackedLayout
-            ? Math.round(stackedHeroBot + (singleHeroBot - stackedHeroBot) * animSingleBlend)
-            : singleHeroBot;
-        const arrowCx = 62;
-        const arrowCy = Math.round((heroTop + heroBot) / 2);
-        const stackedScale = hasInlineHeader ? 1.06 : 1.22;
-        const singleScale = hasInlineHeader ? 1.28 : 1.48;
-        const arrowScale = stackedLayout
-            ? (stackedScale + (singleScale - stackedScale) * animSingleBlend)
-            : singleScale;
-        drawArrow(cv, m, arrowCx, arrowCy, o.smallTurn ? Math.min(0.96, arrowScale) : arrowScale, col, dim);
-
-        const rx = 126;
-        const rMax = cv.w - rx - 6;
-        if (rawDist) {
-            let dSz = stackedLayout ? 44 : 48;
-            let uSz = stackedLayout ? 22 : 24;
-            let uW = unit ? cv.textWidth(unit, uSz, UOPTS) : 0;
-            let dW = cv.textWidth(rawDist, dSz, DOPTS);
-            if (dW + (uW ? 6 + uW : 0) > rMax) {
-                dSz = stackedLayout ? 38 : 42;
-                uSz = stackedLayout ? 20 : 22;
-                uW = unit ? cv.textWidth(unit, uSz, UOPTS) : 0;
-                dW = cv.textWidth(rawDist, dSz, DOPTS);
-            }
-            const inlineFits = dW + (uW ? 6 + uW : 0) <= rMax;
-            if (inlineFits) {
-                const dy = th ? (arrowCy - 8) : (arrowCy + 14);
-                const drawnW = textOutline(cv, rawDist, rx, dy, dSz, col, DOPTS);
-                if (unit) textOutline(cv, unit, rx + drawnW + 6, dy - 2, uSz, unitCol, UOPTS);
-            } else {
-                const dFit = fitAscii(cv, rawDist, 40, rMax, DOPTS);
-                const dyTop = th ? (arrowCy - 16) : (arrowCy - 2);
-                textOutline(cv, dFit, rx, dyTop, 40, col, DOPTS);
-                if (unit) textOutline(cv, unit, rx, dyTop + 24, 21, unitCol, UOPTS);
-            }
-        }
-
-        if (th) {
-            const ty = arrowCy + (stackedLayout ? 34 : 40);
-            const thenW = textOutline(cv, tr('then'), rx, ty, stackedLayout ? 18 : 19, unitCol, ROPTS);
-            const ax = rx + thenW + 20;
-            drawArrow(cv, th, ax, ty - 7, 0.42, col, dim);
-            if (thGap) {
-                const gFit = fitAscii(cv, thGap, stackedLayout ? 18 : 19, Math.max(24, cv.w - (ax + 18) - 4), ROPTS);
-                if (gFit) textOutline(cv, gFit, ax + 18, ty, stackedLayout ? 18 : 19, col, ROPTS);
-            }
-        }
-
         drawGuidanceRows(cv, m, midX, col, dim, nL, nextRow, anim, topLaneCy, botLaneCy);
     } else {
-        const heroTop = hasInlineHeader ? 46 : 8;
-        const heroBot = botY - 40;
-        const heroCy = Math.round((heroTop + heroBot) / 2);
-        if (th) {
-            drawArrow(cv, m, 80, heroCy, hasInlineHeader ? 1.12 : 1.24, col, dim);
-            const tCx = 194;
-            textOutline(cv, tr('then'), tCx, heroCy - 30, 18, unitCol, COPTS);
-            drawArrow(cv, th, tCx, heroCy + 2, 0.56, col, dim);
-            if (thGap) {
-                const gFit = fitAscii(cv, thGap, 18, 114, ROPTS);
-                if (gFit) textOutline(cv, gFit, tCx, heroCy + 40, 18, col, COPTS);
-            }
-        } else {
-            drawArrow(cv, m, midX, heroCy, hasInlineHeader ? 1.18 : 1.32, col, dim);
-        }
-
-        if (rawDist) {
-            let dSz = 42, uSz = 22;
-            const maxLineW = cv.w - 12;
-            let uW = unit ? cv.textWidth(unit, uSz, UOPTS) : 0;
-            let dStr = fitAscii(cv, rawDist, dSz, maxLineW - (uW ? 7 + uW : 0), DOPTS);
-            let dW = cv.textWidth(dStr, dSz, DOPTS);
-            if (dW + (uW ? 7 + uW : 0) > maxLineW) {
-                dSz = 36; uSz = 20;
-                uW = unit ? cv.textWidth(unit, uSz, UOPTS) : 0;
-                dStr = fitAscii(cv, rawDist, dSz, maxLineW - (uW ? 6 + uW : 0), DOPTS);
-                dW = cv.textWidth(dStr, dSz, DOPTS);
-            }
-            const totalW = dW + (uW ? 7 + uW : 0);
-            const dx = Math.max(6, Math.round((cv.w - totalW) / 2));
-            const drawnW = textOutline(cv, dStr, dx, botY, dSz, col, DOPTS);
-            if (unit) textOutline(cv, unit, dx + drawnW + 7, botY - 2, uSz, unitCol, UOPTS);
-        }
+        // Subtle baseline placeholder in the reserved lane zone so arrow & distance anchors stay 0px-locked
+        const barW = Math.min(cv.w - 32, 132);
+        cv.fillRect(Math.round(midX - barW / 2), botLaneCy, barW, 2, withAlpha(dim, 0.45));
     }
     return true;
 }

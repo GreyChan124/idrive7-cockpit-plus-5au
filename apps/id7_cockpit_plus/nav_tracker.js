@@ -28,6 +28,7 @@ const {
 
 const STALE_MS = 6000;
 const QUERY_MS = 1000;
+const FAST_QUERY_MS = 250;
 const QUERY_TIMEOUT_MS = 1800;
 const PROXY_RETRY_MS = 30000;
 const CALL_BACKOFF_MS = 2000;
@@ -712,6 +713,8 @@ class NavTracker {
         this.junctionHoldUntilMs = 0;
         this.lastTurnDistForJunc = null;
         this.lastTurnKeyForJunc = '';
+        this.lastSnapshotDistMeters = null;
+        this.lastSnapshotRouteActive = false;
         this.routeActiveSince = 0;
         this.lastValidShowAt = -Infinity;
         this.viewTargets = Object.create(null);
@@ -814,6 +817,8 @@ class NavTracker {
         this.junctionHoldUntilMs = 0;
         this.lastTurnDistForJunc = null;
         this.lastTurnKeyForJunc = '';
+        this.lastSnapshotDistMeters = null;
+        this.lastSnapshotRouteActive = false;
         this.hudRenderedMiniMap = false;
         this.hudRenderedReason = '';
         const vkeys = Object.keys(this.viewStates);
@@ -1220,13 +1225,13 @@ class NavTracker {
         }
     }
 
-    snapshot(nowWallMs, nowMonoMs, localClockOffsetMin, junctionTriggerM) {
+    snapshot(nowWallMs, nowMonoMs, localClockOffsetMin, junctionTriggerM, speedKmh) {
         const wall = typeof nowWallMs === 'number' ? nowWallMs : Date.now();
         const mNow = typeof nowMonoMs === 'number' ? nowMonoMs : mono();
         this._pollStatusFiles(wall);
 
         const routeActive = this.routing() && !this.phonesMismatch();
-        const show = routeActive ? this.currentManeuver(mNow) : null;
+        let show = routeActive ? this.currentManeuver(mNow) : null;
         if (show) this.lastValidShowAt = mNow;
         if (this.lanesSwitchedToMiniMap && this.lanesMiniMapSince > 0 && mNow - this.lanesMiniMapSince > LANES_MINIMAP_MAX_MS) {
             this.lanesSwitchedToMiniMap = false;
@@ -1242,15 +1247,42 @@ class NavTracker {
         const arrivedNoShow = Boolean(this._zeroFinalSince > 0 && (mNow - this._zeroFinalSince >= 8000) && !show);
         const nxFresh = routeActive && !arrivedNoShow && this.nextIntMeters !== null && (mNow - this.nextIntMetersAt <= 3000);
         let turnDistMeters = null;
+        let usedNextInt = false;
         if (routeActive) {
             if (nxFresh && (showMeters === null || Math.abs(showMeters - this.nextIntMeters) <= 250 || showMeters < 1000)) {
                 turnDistMeters = this.nextIntMeters;
+                usedNextInt = true;
             } else if (typeof showMeters === 'number' && isFinite(showMeters)) {
                 turnDistMeters = Math.round(showMeters);
             } else if (nxFresh) {
                 turnDistMeters = this.nextIntMeters;
+                usedNextInt = true;
             }
         }
+
+        const distSrcAt = usedNextInt ? this.nextIntMetersAt : (this.turnAt || this.dartTurnAt || 0);
+        if (routeActive && show && turnDistMeters !== null && turnDistMeters > 0 && turnDistMeters <= 150 &&
+            typeof speedKmh === 'number' && isFinite(speedKmh) && speedKmh > 3 && distSrcAt > 0) {
+            const elapsedMs = mNow - distSrcAt;
+            if (elapsedMs > 0 && elapsedMs <= 1500) {
+                const estDist = Math.max(0, turnDistMeters - (speedKmh / 3.6) * (elapsedMs / 1000));
+                turnDistMeters = estDist;
+                const rawUnit = String(show.unit || '').trim();
+                const unitLow = rawUnit.toLowerCase();
+                if (/^\d+$/.test(String(show.dist || '').trim()) &&
+                    (unitLow === 'm' || unitLow === 'meter' || unitLow === 'meters' || unitLow === '' ||
+                     unitLow === 'yd' || unitLow === 'yards' || unitLow === 'ft' || unitLow === 'feet')) {
+                    const unitScale = (unitLow === 'yd' || unitLow === 'yards') ? 0.9144
+                        : ((unitLow === 'ft' || unitLow === 'feet') ? 0.3048 : 1);
+                    const estInUnit = estDist / unitScale;
+                    const step = estInUnit < 30 ? 1 : 5;
+                    const rounded = Math.max(0, Math.round(estInUnit / step) * step);
+                    show = Object.assign({}, show, { dist: String(rounded), dtd: Math.round(estDist) });
+                }
+            }
+        }
+        this.lastSnapshotRouteActive = routeActive;
+        this.lastSnapshotDistMeters = turnDistMeters;
 
         let eta = null;
         const arrivedStale = Boolean(this.zeroRemainSince > 0 && (mNow - this.zeroRemainSince >= 8000) && !show);
@@ -1319,16 +1351,25 @@ class NavTracker {
             if (this.displayLaneKey && curJuncKey !== this.displayLaneKey) ++this.laneEpoch;
             this.displayLaneKey = curJuncKey;
         }
+        const rawTrigM = typeof junctionTriggerM === 'number' && isFinite(junctionTriggerM) ? junctionTriggerM : 350;
+        const triggerM = Math.max(50, Math.min(1500, rawTrigM));
         if (!isProjected) {
             this.junctionHoldUntilMs = 0;
             this.lastTurnDistForJunc = null;
             this.lastTurnKeyForJunc = '';
         } else {
+            const switchedToNewCloseTurn = Boolean(
+                maneuverNeedsJunction && curJuncKey && this.lastTurnKeyForJunc &&
+                curJuncKey !== this.lastTurnKeyForJunc && turnDistMeters !== null && turnDistMeters <= triggerM
+            );
             const jumpedPostTurn = this.lastTurnDistForJunc !== null && this.lastTurnDistForJunc <= 45 && (
                 (curJuncKey && this.lastTurnKeyForJunc && curJuncKey !== this.lastTurnKeyForJunc) ||
                 (turnDistMeters !== null && turnDistMeters > this.lastTurnDistForJunc + 80)
             );
-            if (jumpedPostTurn) {
+            if (switchedToNewCloseTurn) {
+                // Immediately interrupt prior junction hold when a new non-straight turn enters trigger range
+                this.junctionHoldUntilMs = 0;
+            } else if (jumpedPostTurn) {
                 this.junctionHoldUntilMs = mNow + 6000;
             }
             if (maneuverNeedsJunction && turnDistMeters !== null) {
@@ -1339,8 +1380,6 @@ class NavTracker {
                 this.lastTurnKeyForJunc = curJuncKey;
             }
         }
-        const rawTrigM = typeof junctionTriggerM === 'number' && isFinite(junctionTriggerM) ? junctionTriggerM : 350;
-        const triggerM = Math.max(50, Math.min(1500, rawTrigM));
         const junctionTrigger = Boolean(
             isProjected && (
                 (maneuverNeedsJunction && turnDistMeters !== null && turnDistMeters <= triggerM) ||
@@ -1528,10 +1567,13 @@ class NavTracker {
         let asking = false;
         const want = typeof wantedFn === 'function' ? wantedFn : () => true;
 
+        let lastElAskAt = 0;
+        let lastRcAskAt = 0;
         const ask = () => {
             const now = mono();
             if (this._stopped || !this.routing() || !want()) return;
-            if (rcProxy && !rcPolling && ctx.signals.call) {
+            if (rcProxy && !rcPolling && ctx.signals.call && (lastRcAskAt === 0 || (now - lastRcAskAt) >= QUERY_MS)) {
+                lastRcAskAt = now;
                 const vIds = Object.keys(knownViewIds);
                 const hudIds = vIds.filter((id) => !queriedConfigs[id] || this._isHudView(id, this.viewStates[id]));
                 if (hudIds.length) {
@@ -1543,10 +1585,16 @@ class NavTracker {
                 }
             }
             if (asking) return;
+            const nearTurn = (this.lastSnapshotRouteActive && this.lastSnapshotDistMeters !== null && this.lastSnapshotDistMeters <= 250) ||
+                (this.lastTurnDistForJunc !== null && this.lastTurnDistForJunc <= 250) ||
+                (this.junctionHoldUntilMs > now);
+            const targetQueryMs = nearTurn ? FAST_QUERY_MS : QUERY_MS;
+            if (lastElAskAt > 0 && (now - lastElAskAt) < targetQueryMs) return;
             if (!ctx.signals.proxy || !ctx.signals.call) return;
             if (callFails >= 2 && now - callFailedAt < CALL_BACKOFF_MS) return;
             if (!elProxy && now - proxyFailedAt < PROXY_RETRY_MS) return;
             asking = true;
+            lastElAskAt = now;
             const askedAt = now;
             Promise.resolve().then(() => {
                 if (elProxy) return elProxy;
@@ -1570,7 +1618,7 @@ class NavTracker {
                 }).then(() => { asking = false; });
         };
 
-        this._elTimer = setInterval(ask, QUERY_MS);
+        this._elTimer = setInterval(ask, FAST_QUERY_MS);
         if (this._elTimer && typeof this._elTimer.unref === 'function') this._elTimer.unref();
     }
 

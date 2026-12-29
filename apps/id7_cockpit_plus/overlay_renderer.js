@@ -2101,7 +2101,7 @@ class OverlayRenderer {
             )
         );
         const hudJunctionActive = showHudCidJunc || wantCarplayHudJunc;
-        const hudSplit2A = Boolean(s.hudLayoutV2 === 'split_2a' && (wantCarplayHudJunc || hudAutoHideMap) && !showHudCidJunc);
+        const hudSplit2A = Boolean(s.hudLayoutV2 === 'split_2a' && (hudJunctionActive || hudAutoHideMap));
         const hudMapSizeMode = s.hudMapSize || 'xlarge';
         const hudMinimalMode = s.customMinimalCluster === true;
         const amapVisionActive = Boolean(cidVision && cidVision.app === 'amap');
@@ -3193,7 +3193,8 @@ class OverlayRenderer {
         const hudLaneH = stackedNative ? 96 : (hudSplit2A ? 54 : clamp(Math.round(lCfg.h) & ~3, 52, 96));
         const minRightTopY = (!isReducedHud || showHudMain) ? (hudTopY + HUD_ROAD_H + 2) : 92;
         const navCompact = !hudNavStripMode;
-        const navW = hudSplit2A ? 240 : (hudNavStripMode ? 268 : (isReducedHud ? 224 : HUD_NAV_W));
+        const stripWide = Boolean(hudNavStripMode && !hudSplit2A && !showHudHeadway && !showHudMain);
+        const navW = hudSplit2A ? 240 : (hudNavStripMode ? (stripWide ? 340 : 268) : (isReducedHud ? 224 : HUD_NAV_W));
         const navH = hudSplit2A
             ? 72
             : (hudNavStripMode
@@ -3205,7 +3206,7 @@ class OverlayRenderer {
         // so Right column (x=376..680) gives maximum wide-screen width & height to the aspect-locked map!
         const navX = hudSplit2A
             ? clamp(120 + hx, 120, 368 - navW)
-            : clamp((hudNavStripMode ? 412 : (isReducedHud ? 436 : HUD_NAV_BASE.x)) + hx, 406, 680 - navW);
+            : clamp((hudNavStripMode ? (stripWide ? 340 : 412) : (isReducedHud ? 436 : HUD_NAV_BASE.x)) + hx, stripWide ? 300 : 406, 680 - navW);
         const minNavY = (hudSplit2A || hudNavStripMode) ? 100 : (hudTopY + HUD_ROAD_H + 1);
         // Protect full 144px junction height against negative hudNudgeY ("sandwich squeeze"), shrinking only if oversized lane bar cannot fit
         const minJuncH = hudNavStripMode
@@ -3309,6 +3310,11 @@ class OverlayRenderer {
 
         // 2b. HUD TELEMETRY LAYER (268x100 at y=100..200 <= 202 ACC by default; follows explicit hy nudge)
         const hudX = clamp(HUD_BASE.x + hx, 120, 140);
+        const hudEtaObj = (hn && hn.routeActive && hn.eta) ? hn.eta : null;
+        const hudCruiseEta = Boolean(
+            hudLine3 === 'off' && hudEtaObj && hn && hn.show &&
+            typeof hn.show.dtd === 'number' && hn.show.dtd > 2000 && !hudJunctionActive
+        );
         if (showHudMain) {
             const lHud = this._ensureOrLocal('hud_main', {
                 target: 'hud', klass: 'overlay', x: hudX, y: hudTopY, w: HUD_BASE.w, h: HUD_BASE.h, visible: true, z: 12,
@@ -3319,7 +3325,7 @@ class OverlayRenderer {
                 hero, heroCol, heroUnitCol, subText, subCol, subBolt,
                 gearDisplay !== 'off' ? dGearText : '',
                 t, profile, units, fg, brakeLit, brakeHold, activeAlert,
-                showHudRoad, showHudHeadway, iceChargeKw
+                showHudRoad, showHudHeadway, iceChargeKw, hudEtaObj, hudCruiseEta
             );
             this._setVisible('hud_main', true);
             this._upload('hud_main');
@@ -5108,7 +5114,7 @@ class OverlayRenderer {
         }
     }
 
-    _paintHud(cv, lineModes, hero, heroCol, heroUnitCol, subText, subCol, subBolt, gearStr, t, profile, units, fg, brakeLit, brakeHold, alertObj, compactBelowRoad, headwayShown, iceChargeKw) {
+    _paintHud(cv, lineModes, hero, heroCol, heroUnitCol, subText, subCol, subBolt, gearStr, t, profile, units, fg, brakeLit, brakeHold, alertObj, compactBelowRoad, headwayShown, iceChargeKw, etaObj, cruiseEta) {
         cv.clear(COL.clear); // Borderless 3-line black-outlined text (strictly y=100..200 <= 202 ACC)
         const modes = Array.isArray(lineModes) ? lineModes.slice(0, 3) : ['efficiency_gear', 'power', 'brake'];
         // Always use one uniform, non-jumping layout below hud_road (py >= 38) and strictly left of hud_headway
@@ -5133,7 +5139,32 @@ class OverlayRenderer {
                 drawTextOutline(cv, hFit.text, 6, by, hFit.size, aCol, { font: 'bold', align: 'left' });
                 continue;
             }
-            if (m === 'off') continue;
+            if (m === 'off' && !(idx === 2 && cruiseEta && etaObj)) continue;
+            if (m === 'eta' || (idx === 2 && m === 'off' && cruiseEta && etaObj)) {
+                if (!etaObj) continue;
+                let etaDistTxt = '';
+                if (typeof etaObj.remainMeters === 'number' && isFinite(etaObj.remainMeters) && etaObj.remainMeters >= 0) {
+                    const mi = Boolean(units && units.distUnit === 'mi');
+                    if (mi) {
+                        const miles = etaObj.remainMeters / 1609.344;
+                        etaDistTxt = (miles >= 10 ? miles.toFixed(0) : miles.toFixed(1)) + 'mi';
+                    } else if (etaObj.remainMeters >= 1000) {
+                        const km = etaObj.remainMeters / 1000;
+                        etaDistTxt = (km >= 10 ? km.toFixed(0) : km.toFixed(1)) + 'km';
+                    } else {
+                        etaDistTxt = Math.round(etaObj.remainMeters) + 'm';
+                    }
+                }
+                const etaStr = (etaObj.text ? ('ETA ' + etaObj.text) : '') +
+                    (etaObj.text && etaDistTxt ? ' · ' : '') +
+                    etaDistTxt;
+                if (etaStr) {
+                    const eCol = (m === 'off') ? COL.softBlue : COL.white;
+                    const eFit = fitTextLine(cv, etaStr, rowMaxW, [idx === 0 ? 18 : 15, 14, 13], 'bold');
+                    drawTextOutline(cv, eFit.text, 6, by, eFit.size, eCol, { font: 'bold', align: 'left' });
+                }
+                continue;
+            }
             if (m === 'efficiency_gear' || m === 'efficiency') {
                 const nSize = idx === 0 ? 23 : 17;
                 const uLen = String(hero.unit || '').length;
@@ -5864,10 +5895,28 @@ class OverlayRenderer {
             chips.push({ kind: 'dest', w: w, label: dTxt, fs: fs, txtCol: dCol, borderCol: dBorder });
         }
 
-        // Fit left-to-right; drop optional chips (dest first, then overspeed) when width is tight.
+        // Fuse overspeed alert into the limit pill when space is tight, then drop optional chips (dest -> advice -> light).
+        // Never silently drop overspeed alerts!
         const total = () => chips.reduce((acc, c, i) => acc + c.w + (i ? gap : 0), 0);
         const maxW = cv.w - 4;
-        for (const dropKind of ['dest', 'over']) {
+        if (total() > maxW) {
+            const limIdx = chips.findIndex((c) => c.kind === 'limit');
+            const overIdx = chips.findIndex((c) => c.kind === 'over');
+            if (limIdx >= 0 && overIdx >= 0) {
+                const limChip = chips[limIdx];
+                const overVal = (overspeed && typeof overspeed.overKmh === 'number' && isFinite(overspeed.overKmh))
+                    ? Math.max(1, Math.round(overspeed.overKmh)) : 0;
+                const fusedLabel = overVal > 0 ? (limChip.label + ' +' + overVal) : (limChip.label + '!');
+                limChip.label = fusedLabel;
+                limChip.level = Math.max(limChip.level || 0, 2);
+                limChip.w = Math.min(78, 18 + cv.textWidth(fusedLabel, limChip.fs, { font: 'bold' }));
+                chips.splice(overIdx, 1);
+            }
+        }
+        const dropOrder = (destEnergy && destEnergy.level === 'short')
+            ? ['advice', 'dest', 'light']
+            : ['dest', 'advice', 'light'];
+        for (const dropKind of dropOrder) {
             if (total() <= maxW) break;
             const di = chips.findIndex((c) => c.kind === dropKind);
             if (di >= 0) chips.splice(di, 1);
@@ -6293,17 +6342,17 @@ class OverlayRenderer {
         }
     }
 
-    _paintHudJunction(cv, junc) {
-        cv.clear(COL.clear);
-        if (!junc || !junc.rgba || !junc.w || !junc.h) return;
-        const dw = cv.w, dh = cv.h;
-        const sw = junc.w, sh = junc.h;
-        const rad = 12;
+    _getHudJuncCornerMask(dw, dh, rad) {
+        if (!this._juncMaskCache) this._juncMaskCache = new Map();
+        const key = dw + 'x' + dh + ':' + rad;
+        let mask = this._juncMaskCache.get(key);
+        if (mask) return mask;
+        mask = new Uint8Array(dw * dh);
         for (let y = 0; y < dh; y++) {
-            const sy = Math.min(sh - 1, Math.floor(y * sh / dh));
+            const dyEdge = Math.min(y, dh - 1 - y);
+            const rowOff = y * dw;
             for (let x = 0; x < dw; x++) {
-                // Clean borderless anti-aliased rounded corners (no harsh colored frame)
-                let dEdge = Math.min(Math.min(x, dw - 1 - x), Math.min(y, dh - 1 - y));
+                let dEdge = Math.min(Math.min(x, dw - 1 - x), dyEdge);
                 if (x < rad && y < rad) {
                     const dx = rad - x, dy = rad - y;
                     const dist = Math.sqrt(dx * dx + dy * dy);
@@ -6325,13 +6374,68 @@ class OverlayRenderer {
                     if (dist > rad) continue;
                     dEdge = Math.min(dEdge, rad - dist);
                 }
-                const doff = (y * dw + x) * 4;
-                const sx = Math.min(sw - 1, Math.floor(x * sw / dw));
-                const so = (sy * sw + sx) * 4;
-                cv.d[doff] = junc.rgba[so];
-                cv.d[doff + 1] = junc.rgba[so + 1];
-                cv.d[doff + 2] = junc.rgba[so + 2];
-                cv.d[doff + 3] = dEdge < 1.0 ? Math.max(0, Math.round(248 * dEdge)) : 248;
+                mask[rowOff + x] = dEdge < 1.0 ? Math.max(0, Math.round(248 * dEdge)) : 248;
+            }
+        }
+        if (this._juncMaskCache.size >= 16) this._juncMaskCache.clear();
+        this._juncMaskCache.set(key, mask);
+        return mask;
+    }
+
+    _paintHudJunction(cv, junc) {
+        cv.clear(COL.clear);
+        if (!junc || !junc.rgba || !junc.w || !junc.h) return;
+        const dw = cv.w, dh = cv.h;
+        const sw = junc.w, sh = junc.h;
+        const src = junc.rgba;
+        const dst = cv.d;
+        const mask = this._getHudJuncCornerMask(dw, dh, 12);
+        if (sw === dw && sh === dh) {
+            const len = dw * dh;
+            for (let p = 0; p < len; p++) {
+                const a = mask[p];
+                if (!a) continue;
+                const off = p * 4;
+                dst[off] = src[off];
+                dst[off + 1] = src[off + 1];
+                dst[off + 2] = src[off + 2];
+                dst[off + 3] = a;
+            }
+            return;
+        }
+        const scaleX = sw / dw;
+        const scaleY = sh / dh;
+        for (let y = 0; y < dh; y++) {
+            const fy = y * scaleY;
+            const sy0 = Math.min(sh - 1, fy | 0);
+            const sy1 = Math.min(sh - 1, sy0 + 1);
+            const wy = fy - sy0;
+            const wy0 = 1 - wy;
+            const rowOff = y * dw;
+            const sRow0 = sy0 * sw;
+            const sRow1 = sy1 * sw;
+            for (let x = 0; x < dw; x++) {
+                const p = rowOff + x;
+                const a = mask[p];
+                if (!a) continue;
+                const fx = x * scaleX;
+                const sx0 = Math.min(sw - 1, fx | 0);
+                const sx1 = Math.min(sw - 1, sx0 + 1);
+                const wx = fx - sx0;
+                const wx0 = 1 - wx;
+                const w00 = wx0 * wy0;
+                const w10 = wx * wy0;
+                const w01 = wx0 * wy;
+                const w11 = wx * wy;
+                const o00 = (sRow0 + sx0) * 4;
+                const o10 = (sRow0 + sx1) * 4;
+                const o01 = (sRow1 + sx0) * 4;
+                const o11 = (sRow1 + sx1) * 4;
+                const doff = p * 4;
+                dst[doff] = Math.round(src[o00] * w00 + src[o10] * w10 + src[o01] * w01 + src[o11] * w11);
+                dst[doff + 1] = Math.round(src[o00 + 1] * w00 + src[o10 + 1] * w10 + src[o01 + 1] * w01 + src[o11 + 1] * w11);
+                dst[doff + 2] = Math.round(src[o00 + 2] * w00 + src[o10 + 2] * w10 + src[o01 + 2] * w01 + src[o11 + 2] * w11);
+                dst[doff + 3] = a;
             }
         }
     }

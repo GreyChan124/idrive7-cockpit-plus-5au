@@ -1166,12 +1166,13 @@ class MediaTracker {
             this.trackGenReasons[rk]++;
         }
         const wallNow = Date.now();
-        const coverJustArrived = (reason === 'track_id') ? false : Boolean(
+        const isFirstTrack = !this._lastTrackChangeAt;
+        const isProgOnly = reason === 'hmi_prog' || reason === 'mp_prog';
+        const coverJustArrived = (isFirstTrack || isProgOnly) && Boolean(
             this.cover &&
             this._coverUpdatedAt > 0 &&
             (wallNow - this._coverUpdatedAt) <= 1200 &&
-            (this._coverUpdatedAt >= this._lastTrackChangeAt ||
-                (!this._coverPending && (wallNow - this._lastTrackChangeAt) <= 1200))
+            this._coverUpdatedAt >= this._lastTrackChangeAt
         );
         this._lastTrackChangeAt = wallNow;
         this._trackGen = (this._trackGen || 0) + 1;
@@ -1373,7 +1374,7 @@ class MediaTracker {
             doneCbs: typeof doneCb === 'function' ? [doneCb] : [],
             commitThumb,
         };
-        this._pendingDecode = owner ? { inst: owner, key, trackSig, buf, seq } : null;
+        this._pendingDecode = owner ? { inst: owner, key, trackSig, buf, seq, trackGen: reqGen } : null;
         const scheduleJob = () => {
             this._decodeTimer = null;
             if (!this._isDecodeJobCurrent(job)) {
@@ -1465,7 +1466,10 @@ class MediaTracker {
                     this._refetchActiveKey = '';
                     this._refetchDoneKey = key;
                 }
-                if (this._pendingDecode || this._coverFileInFlight) {
+                const cbGen = this._trackGen || 0;
+                const cbDecodeForCur = Boolean(this._pendingDecode && (this._pendingDecode.trackGen === undefined || this._pendingDecode.trackGen === cbGen));
+                const cbFileForCur = Boolean(this._coverFileInFlight && (this._coverFileGen === undefined || this._coverFileGen === cbGen));
+                if (cbDecodeForCur || cbFileForCur) {
                     this._emitCoverDiag({
                         ev: 'refetch_skip',
                         ownerInst: targetInst,
@@ -1477,6 +1481,9 @@ class MediaTracker {
                 }
                 if (this._coverPending || !this.cover) {
                     this._queryCoverArtNow(stageName, '');
+                }
+                if (isFinal && this._coverPending && this.cover && this._coverUpdatedAt < changedAt && !this._coverClearAt) {
+                    this._coverClearAt = Date.now() + 1000;
                 }
             }, delayMs);
             if (timer && typeof timer.unref === 'function') timer.unref();
@@ -2608,16 +2615,18 @@ class MediaTracker {
         const artistChanged = Boolean(prev && prevArtist && parsed.artist && prevArtist !== parsed.artist);
         const albumChanged = Boolean(prev && prevAlbum && parsed.album && prevAlbum !== parsed.album);
         const coverFileChanged = Boolean(parsed.coverFile && (!prev || parsed.coverFile !== prev.coverFile));
-        const trackChanged = Boolean(!prev || artistChanged || albumChanged || coverFileChanged || (prevTrack !== nextTrack && !prevArtist));
-        const isLyricOnlyUpdate = Boolean(prev && !artistChanged && !albumChanged && !coverFileChanged && prevArtist && parsed.artist === prevArtist && prev.title !== parsed.title);
-
         const rawCover = (parsed.coverBytes && hasImageMagic(parsed.coverBytes)) ? parsed.coverBytes : null;
+        const rawCoverKey = rawCover ? fnv1aHex(rawCover) : '';
+        const coverBytesChanged = Boolean(rawCoverKey && prev && prev.coverKey && rawCoverKey !== prev.coverKey);
+        const trackChanged = Boolean(!prev || artistChanged || albumChanged || coverFileChanged || coverBytesChanged || (prevTrack !== nextTrack && !prevArtist));
+        const isLyricOnlyUpdate = Boolean(prev && !artistChanged && !albumChanged && !coverFileChanged && !coverBytesChanged && prevArtist && parsed.artist === prevArtist && prev.title !== parsed.title);
+
         const explicitTrackChange = Boolean(trackChanged && !isLyricOnlyUpdate);
         const preserveFileKey = Boolean(
             !rawCover && parsed.coverFile && prev && !explicitTrackChange && !coverFileChanged &&
             prev.coverFile === parsed.coverFile && prev.coverKey
         );
-        parsed.coverKey = rawCover ? fnv1aHex(rawCover) : (preserveFileKey ? prev.coverKey : '');
+        parsed.coverKey = rawCoverKey ? rawCoverKey : (preserveFileKey ? prev.coverKey : '');
         parsed.coverTrackSig = (parsed.title || '') + '|' + (parsed.artist || '');
 
         slot.meta = parsed;
@@ -2662,7 +2671,14 @@ class MediaTracker {
             }
             this._hmiProgAdvCount = 0;
             this.trackSinceMs = now;
-            this._markTrackChanged('mp_meta');
+            const hmiJustTracked = Boolean(
+                !rawCover && !parsed.coverFile &&
+                (now - (this._lastTrackChangeAt || 0)) <= 1000 &&
+                this._mpMatchesHmiTrack(parsed, false, this._resolveHmiTrack())
+            );
+            if (!hmiJustTracked) {
+                this._markTrackChanged('mp_meta');
+            }
             if (!rawCover && !parsed.coverFile && this.cover &&
                 ((this._coverOwnerInst && this._coverOwnerInst !== slot.inst) ||
                  (this._coverOwnerInst === '' && !this._mpMatchesHmiTrack(parsed, false, this._resolveHmiTrack())))) {
