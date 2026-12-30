@@ -594,7 +594,7 @@ class CidVisionClient {
         }
         const rSl = raw.speedLimit && typeof raw.speedLimit === 'object' ? raw.speedLimit : null;
         const slVal = rSl && rSl.active ? Math.round(Number(rSl.limitKmh) || 0) : 0;
-        if (slVal >= 20 && slVal <= 120 && slVal % 10 === 0) {
+        if (slVal >= 20 && slVal <= 130 && slVal % 5 === 0) {
             this.state.speedLimit = { active: true, limitKmh: slVal };
         } else {
             this.state.speedLimit = { active: false, limitKmh: 0 };

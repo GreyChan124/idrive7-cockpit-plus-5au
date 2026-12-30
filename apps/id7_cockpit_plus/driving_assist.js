@@ -91,20 +91,21 @@ function evaluateTrafficLightAdvice(input, cfg) {
     const o = input || {};
     const color = (o.color === 'red' || o.color === 'green' || o.color === 'amber') ? o.color : '';
     if (!color) return { active: false, state: '', reason: '', tone: '', color: '', seconds: null, distM: 0, speedKmh: 0, tReachSec: null, canStop: null };
-    const distM = num(o.distM);
-    if (distM === null || distM < 0 || distM > c.rangeM) {
-        return { active: false, state: '', reason: '', tone: '', color: color, seconds: null, distM: 0, speedKmh: 0, tReachSec: null, canStop: null };
-    }
     const secRaw = num(o.seconds);
     const seconds = (secRaw !== null && secRaw > 0 && secRaw <= 200) ? secRaw : null;
     const spd = num(o.speedKmh);
+    const distM = num(o.distM);
+    const distInRange = distM !== null && distM >= 0 && distM <= c.rangeM;
+    if (!distInRange && !o.allowNoDist) {
+        return { active: false, state: '', reason: '', tone: '', color: color, seconds: null, distM: 0, speedKmh: 0, tReachSec: null, canStop: null };
+    }
     if (spd === null) {
-        return { active: false, state: '', reason: '', tone: '', color: color, seconds: seconds, distM: round(distM, 1), speedKmh: 0, tReachSec: null, canStop: null };
+        return { active: false, state: '', reason: '', tone: '', color: color, seconds: seconds, distM: distInRange ? round(distM, 1) : 0, speedKmh: 0, tReachSec: null, canStop: null };
     }
     const speedKmh = clamp(spd, 0, 260);
     const result = {
         active: true, state: '', reason: '', tone: '', color: color,
-        seconds: seconds, distM: round(distM, 1), speedKmh: round(speedKmh, 1),
+        seconds: seconds, distM: distInRange ? round(distM, 1) : 0, speedKmh: round(speedKmh, 1),
         tReachSec: null, canStop: null,
     };
     // Stopped / crawling at the line: only waiting / go advice makes sense.
@@ -112,6 +113,19 @@ function evaluateTrafficLightAdvice(input, cfg) {
         if (color === 'green') { result.state = 'go'; result.reason = 'green'; result.tone = 'green'; }
         else if (color === 'red') { result.state = 'wait'; result.reason = 'red'; result.tone = 'red'; }
         else { result.state = 'wait'; result.reason = 'amber'; result.tone = 'amber'; }
+        return result;
+    }
+    if (!distInRange) {
+        // Straight-ahead traffic light beyond turn distance: advise from live countdown alone.
+        if (color === 'green') {
+            if (seconds !== null && seconds <= 3) { result.state = 'caution'; result.reason = 'green_end'; result.tone = 'amber'; }
+            else { result.state = 'pass'; result.reason = 'green'; result.tone = 'green'; }
+        } else if (color === 'red') {
+            if (seconds !== null && seconds <= 3) { result.state = 'upcoming'; result.reason = 'red_soon_green'; result.tone = 'green'; }
+            else { result.state = 'stop'; result.reason = 'red'; result.tone = 'red'; }
+        } else {
+            result.state = 'caution'; result.reason = 'amber'; result.tone = 'amber';
+        }
         return result;
     }
     const v = speedKmh / 3.6; // m/s

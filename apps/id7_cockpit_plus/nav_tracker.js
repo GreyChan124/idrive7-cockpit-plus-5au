@@ -471,32 +471,41 @@ function decodeDestinationInfo(v) {
     for (let i = 0; i < list.length; i++) {
         const w = list[i];
         if (!isObj(w)) continue;
+        let wHour = null, wMin = null, wSec = null, wMeters = null;
         const at = isObj(w.estimatedArrivalTime) ? w.estimatedArrivalTime : (isObj(w.arrivalTime) ? w.arrivalTime : null);
         const tm = at && isObj(at.time) ? at.time : at;
         if (tm && !tm.invalid && typeof tm.hour === 'number' && isFinite(tm.hour) &&
             typeof tm.minute === 'number' && isFinite(tm.minute) &&
             tm.hour >= 0 && tm.hour <= 23 && tm.minute >= 0 && tm.minute <= 59) {
-            hour = Math.floor(tm.hour);
-            min = Math.floor(tm.minute);
+            wHour = Math.floor(tm.hour);
+            wMin = Math.floor(tm.minute);
         }
         const tt = (typeof w.travelTime === 'number' && isFinite(w.travelTime)) ? w.travelTime
             : ((typeof w.timeToDestination === 'number' && isFinite(w.timeToDestination)) ? w.timeToDestination : null);
         if (tt !== null && tt >= 0 && tt < MAX_REMAIN_S) {
-            if (tt > 0 || remainSec === null) remainSec = Math.round(tt);
+            wSec = Math.round(tt);
         }
         const fd = isObj(w.formattedDistance) ? w.formattedDistance : (isObj(w.distanceToDestination) ? w.distanceToDestination : null);
         if (fd) {
             if (typeof fd.rawDistance === 'number' && isFinite(fd.rawDistance) && fd.rawDistance >= 0 && fd.rawDistance < MAX_DIST_M) {
-                if (fd.rawDistance > 0 || remainMeters === null) remainMeters = Math.round(fd.rawDistance);
+                wMeters = Math.round(fd.rawDistance);
             } else if (fd.distance !== undefined && fd.distance !== null) {
                 const t = String(fd.distance).trim();
                 const num = parseFloat(/^\d{1,3}([, ]\d{3})+$/.test(t) ? t.replace(/[, ]/g, '') : t.replace(',', '.'));
                 const mul = DEST_UNIT_M[String(fd.unit || '').toUpperCase()];
                 if (isFinite(num) && num >= 0 && mul) {
                     const rm = Math.round(num * mul);
-                    if (rm >= 0 && rm < MAX_DIST_M && (rm > 0 || remainMeters === null)) remainMeters = rm;
+                    if (rm >= 0 && rm < MAX_DIST_M) wMeters = rm;
                 }
             }
+        }
+        // Prefer the final destination (largest remaining distance/time) over intermediate waypoints
+        const betterDist = wMeters !== null && (remainMeters === null || wMeters >= remainMeters);
+        const betterSec = remainMeters === null && wMeters === null && wSec !== null && (remainSec === null || wSec >= remainSec);
+        if (betterDist || betterSec || (remainMeters === null && remainSec === null && wHour !== null)) {
+            if (wHour !== null) { hour = wHour; min = wMin; }
+            if (wSec !== null) remainSec = wSec;
+            if (wMeters !== null) remainMeters = wMeters;
         }
     }
     if (hour === null && (remainSec === null || remainSec === 0) && (remainMeters === null || remainMeters === 0)) return null;
@@ -1287,7 +1296,7 @@ class NavTracker {
         let eta = null;
         const arrivedStale = Boolean(this.zeroRemainSince > 0 && (mNow - this.zeroRemainSince >= 8000) && !show);
         if (routeActive && !arrivedStale) {
-            const destFresh = this.dest && (mNow - this.destAt <= 15000);
+            const destFresh = this.dest && (mNow - this.destAt <= 180000);
             const dObj = destFresh ? this.dest : null;
             const dtdFallback = (show && typeof show.dtd === 'number' && isFinite(show.dtd) && show.dtd > 0) ? Math.round(show.dtd) : null;
             const remainMeters = (dObj && typeof dObj.remainMeters === 'number') ? dObj.remainMeters : dtdFallback;

@@ -8681,10 +8681,10 @@ function inBox(x, y, box) {
         assert.strictEqual(mg.visible, true, 'offline-changed GPU marquee must reveal once drained');
         rReal.close();
 
-        // 8. app.json must keep default 192 MB budget (no memoryKB override), brakeIndicator default 'off', and synced 0.10.13 / 1.2.26 / 2.9.18 versions
+        // 8. app.json must keep default 192 MB budget (no memoryKB override), brakeIndicator default 'off', and synced 0.10.14 / 1.2.26 / 2.9.18 versions
         const appSpec2 = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
         assert.strictEqual(appSpec2.memoryKB, undefined, 'app.json must NOT set memoryKB override');
-        assert.strictEqual(appSpec2.version, '0.10.13', 'app.json version must be 0.10.13');
+        assert.strictEqual(appSpec2.version, '0.10.14', 'app.json version must be 0.10.14');
         assert.strictEqual(appSpec2.requires['cockpit-fullview'], '1.2.26', 'app.json must require cockpit-fullview 1.2.26');
         assert.strictEqual(appSpec2.requires['waze-on-cluster'], '2.9.18', 'app.json must require waze-on-cluster 2.9.18');
         const smartAlertsItem = appSpec2.settings.find((it) => it && it.key === 'smartAlerts');
@@ -10998,6 +10998,108 @@ function inBox(x, y, box) {
         rend._paintHudJunction(jCv, { rgba: cidJuncRgba, w: 200, h: 150 });
         assert.strictEqual(jCv.d[3], 0, 'top-left corner outside radius must remain transparent');
         assert.strictEqual(jCv.d[(72 * 204 + 102) * 4 + 3], 248, 'center pixel alpha must be 248');
+    });
+
+    await test('Real-car HUD & media/nav fixes: day/night minimal map, no red strobe, auto-next cover, dest waypoint & straight-road traffic advice', async () => {
+        // 1. Straight-ahead traffic light passability without near turn distance
+        const da = require('../apps/id7_cockpit_plus/driving_assist');
+        const straightGreen = da.evaluateTrafficLightAdvice({ color: 'green', seconds: 8, distM: 1200, speedKmh: 50, allowNoDist: true });
+        assert.strictEqual(straightGreen.active, true);
+        assert.strictEqual(straightGreen.state, 'pass');
+        const straightGreenEnd = da.evaluateTrafficLightAdvice({ color: 'green', seconds: 2, distM: null, speedKmh: 50, allowNoDist: true });
+        assert.strictEqual(straightGreenEnd.state, 'caution');
+        const straightRed = da.evaluateTrafficLightAdvice({ color: 'red', seconds: 15, distM: 900, speedKmh: 45, allowNoDist: true });
+        assert.strictEqual(straightRed.state, 'stop');
+
+        // 2. Auto-next track with same artist/album after progress reset triggers cover refetch
+        const mt = new MediaTracker({ log: { info: () => {}, warn: () => {} } });
+        let refetchCount = 0;
+        mt._scheduleCoverRefetch = () => { refetchCount++; };
+        const t0 = 2000000;
+        mt.feedMediaPlayerState('PLAYING', t0, 'CarPlayMedia');
+        mt.feedMediaPlayerMetadata({ title: 'Song A', artist: 'Jay', album: 'Fantasy' }, t0, 'CarPlayMedia');
+        mt.feedMediaPlayerTime({ elapsedSeconds: 180, totalSeconds: 200 }, t0, 'CarPlayMedia');
+        const beforeCount = refetchCount;
+        // Auto-next: time resets to 0s, then metadata updates to Song B (same artist & album)
+        mt.feedMediaPlayerTime({ elapsedSeconds: 1, totalSeconds: 220 }, t0 + 1000, 'CarPlayMedia');
+        mt.feedMediaPlayerMetadata({ title: 'Song B', artist: 'Jay', album: 'Fantasy' }, t0 + 1300, 'CarPlayMedia');
+        assert.ok(refetchCount > beforeCount, 'auto-next with same artist/album must trigger cover refetch');
+
+        // 3. NavTracker destination picks final destination over intermediate waypoint and stays fresh >15s
+        const nt = new NavTracker({ log: { info: () => {}, warn: () => {} } });
+        nt.feedField('carplay', 'projectedGuidanceActive', true, t0);
+        nt.feedField('phone', 'waypoints', [
+            { travelTime: 19200, formattedDistance: { rawDistance: 320000 }, estimatedArrivalTime: { time: { hour: 20, minute: 30 } } },
+            { travelTime: 600, formattedDistance: { rawDistance: 5000 }, estimatedArrivalTime: { time: { hour: 15, minute: 38 } } },
+        ], t0);
+        const snap = nt.snapshot(t0 + 30000, t0 + 30000); // 30s later (> old 15s expiry)
+        assert.ok(snap.eta && snap.eta.remainMeters === 320000, 'final destination (320km) must win over 5km waypoint and stay valid past 15s');
+
+        // 4. fullview-patch.js minimal_ mode removes top fade_h and supports daytime bg > kMinMaxBg
+        const patchSrc = fs.readFileSync(path.join(__dirname, '..', 'native', 'fullview-patch.js'), 'utf8');
+        assert.strictEqual(patchSrc.indexOf('fade_h'), -1, 'top black gradient fade_h must be removed');
+        assert.ok(patchSrc.indexOf('const bool is_day = (bg > kMinMaxBg);') >= 0, 'daytime HUD minimal map background keying must be present');
+
+        // 5. Regression: feedHmiMetadata before feedMediaPlayerMetadata must not clear _lastProgResetAt for MP
+        const mtRace = new MediaTracker({ log: { info: () => {}, warn: () => {} } });
+        let raceRefetch = 0;
+        mtRace._scheduleCoverRefetch = () => { raceRefetch++; };
+        const tr0 = 3000000;
+        mtRace.feedMediaPlayerState('PLAYING', tr0, 'CarPlayMedia');
+        mtRace.feedHmiMetadata({ threeRowText: [{ text: 'Song A', type: 'TITLE' }, { text: 'Jay', type: 'ARTIST' }, { text: 'Fantasy', type: 'ALBUM' }] }, tr0);
+        mtRace.feedMediaPlayerMetadata({ title: 'Song A', artist: 'Jay', album: 'Fantasy' }, tr0, 'CarPlayMedia');
+        mtRace.feedMediaPlayerTime({ elapsedSeconds: 180, totalSeconds: 200 }, tr0, 'CarPlayMedia');
+        const beforeRaceRefetch = raceRefetch;
+        // Progress resets, then HMI metadata updates first, then MP metadata updates (same artist & album)
+        mtRace.feedMediaPlayerTime({ elapsedSeconds: 1, totalSeconds: 210 }, tr0 + 1000, 'CarPlayMedia');
+        mtRace.feedHmiMetadata({ threeRowText: [{ text: 'Song B', type: 'TITLE' }, { text: 'Jay', type: 'ARTIST' }, { text: 'Fantasy', type: 'ALBUM' }] }, tr0 + 1100);
+        mtRace.feedMediaPlayerMetadata({ title: 'Song B', artist: 'Jay', album: 'Fantasy' }, tr0 + 1200, 'CarPlayMedia');
+        assert.strictEqual(mtRace.mpMeta && mtRace.mpMeta.title, 'Song B', 'MP meta must update to Song B');
+        assert.ok(raceRefetch > beforeRaceRefetch, 'MP must still treat Song B as explicit track change after HMI consumed prog reset');
+
+        // 6. Regression: hud_traffic_info tiRect must not overlap hud_junction (split_2a + +hx) or hud_main (non-split_2a)
+        const appSpecLayout = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
+        const defLayout = {};
+        appSpecLayout.settings.forEach((x) => { defLayout[x.key] = x.default; });
+        const ovOverlap = (a, b) => a.x < (b.x + b.w) && (a.x + a.w) > b.x && a.y < (b.y + b.h) && (a.y + a.h) > b.y;
+        const rLayout = new OverlayRenderer({ allowPanel: true });
+        const mkLayoutModel = () => ({
+            units: unitsMod.METRIC_PRESET,
+            profile: { vehicleType: 'ice', engineOn: true, mode: 'gas_warm', isEv: false },
+            telemetry: {
+                speedKmh: 68, rpm: 1800, stage: 'D', driveMode: 'comfort', frangeKm: 120,
+                hudNav: {
+                    routeActive: true, guide: 'CAR_PLAY', hasLanes: false, turnDistMeters: 100, junctionTrigger: true,
+                    show: { kind: 'turn', dir: 'STRAIGHT_ON', dist: '100', unit: 'm', road: 'Test Road' },
+                    eta: { text: '12:30', remainSec: 900, remainMeters: 10000 },
+                },
+            },
+            efficiency: { evKmPerKwh: null, fuelLPer100km: 7.4 },
+            cidVision: {
+                daemonAlive: true, app: 'amap', lane: { active: false },
+                junction: { active: true, hash: 'j1', w: 208, h: 160, rgba: Buffer.alloc(208 * 160 * 4, 128) },
+                trafficLight: { active: true, color: 'green', seconds: 12 },
+                speedLimit: { active: true, limitKmh: 60 },
+            },
+            syncHudJunctionCrop: () => {},
+        });
+        // 6a. split_2a with positive hudNudgeX must not overlap hud_junction
+        rLayout.render(mkLayoutModel(), Object.assign({}, defLayout, {
+            enabled: true, displayTarget: 'both', hudLayoutV2: 'split_2a', hudMapSize: 'xlarge',
+            hudNavMode: 'own_nav', hudJunctionMode: 'cid_only', hudNudgeX: 40,
+        }), 10000);
+        assert.ok(rLayout.layers.hud_traffic_info && rLayout.layers.hud_traffic_info.visible, 'split_2a ti visible');
+        assert.ok(rLayout.layers.hud_junction && rLayout.layers.hud_junction.visible, 'split_2a junction visible');
+        assert.strictEqual(ovOverlap(rLayout.layers.hud_traffic_info.rect, rLayout.layers.hud_junction.rect), false, 'tiRect must not overlap hud_junction in split_2a with +hx');
+        // 6b. non-split_2a with hud_main visible must not overlap hud_main (nor hud_nav/hud_junction)
+        rLayout.render(mkLayoutModel(), Object.assign({}, defLayout, {
+            enabled: true, displayTarget: 'both', hudLayoutV2: 'classic', customMinimalCluster: false,
+            hudShowVitals: true, hudLine1: 'coolant', hudNavMode: 'own_nav', hudJunctionMode: 'cid_only', hudNudgeX: 0,
+        }), 10500);
+        assert.ok(rLayout.layers.hud_traffic_info && rLayout.layers.hud_traffic_info.visible, 'non-split_2a ti visible');
+        assert.ok(rLayout.layers.hud_main && rLayout.layers.hud_main.visible, 'non-split_2a hud_main visible');
+        assert.strictEqual(ovOverlap(rLayout.layers.hud_traffic_info.rect, rLayout.layers.hud_main.rect), false, 'tiRect must not overlap hud_main in non-split_2a');
+        assert.strictEqual(ovOverlap(rLayout.layers.hud_traffic_info.rect, rLayout.layers.hud_junction.rect), false, 'tiRect must not overlap hud_junction in non-split_2a');
     });
 
     console.log('\nAll ' + passed + ' tests passed.');

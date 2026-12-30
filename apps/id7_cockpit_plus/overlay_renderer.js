@@ -2486,6 +2486,7 @@ class OverlayRenderer {
             seconds: tlObj.seconds,
             distM: turnDistMeters !== null ? turnDistMeters : (hn && typeof hn.junctionDistMeters === 'number' ? hn.junctionDistMeters : null),
             speedKmh: t.speedKmh,
+            allowNoDist: true,
         }) : null;
         const destEnergy = (s.destEnergyEstimate !== false && routeOn && hn && hn.eta) ? evaluateDestEnergy({
             remainMeters: hn.eta.remainMeters,
@@ -3440,15 +3441,27 @@ class OverlayRenderer {
         // DYNAMIC OVERSPEED ALERT & DESTINATION REMAINING RANGE (strictly y<=200 above 5AU ACC)
         const showHudTrafficInfo = Boolean(showHud && !hudPauseInSport && !wocHudOn && (tlObj || amapLimitObj || destEnergy));
         if (showHudTrafficInfo) {
-            const tiRect = { x: clamp(128 + hx, 120, 244), y: clamp(174 + hy, 170, 174), w: 244, h: 26 };
+            const tiW = 256;
+            const tiH = 26;
+            let tiRect;
+            if (hudSplit2A) {
+                const tiMaxX = Math.max(120, hudJuncRect.x - tiW);
+                tiRect = { x: clamp(120 + hx, 120, tiMaxX), y: clamp(174 + hy, 170, 174), w: tiW, h: tiH };
+            } else if (showHudMain) {
+                const rightBusy = showOwnHudNav || showHudCidJunc || wantCarplayHudJunc;
+                tiRect = rightBusy
+                    ? { x: clamp(hudX, 120, 404 - tiW), y: hudTopY + HUD_BASE.h + 2, w: tiW, h: tiH }
+                    : { x: clamp(hudX + HUD_BASE.w + 8, 404, 680 - tiW), y: clamp(174 + hy, 170, 174), w: tiW, h: tiH };
+            } else {
+                tiRect = { x: clamp(120 + hx, 120, 240), y: clamp(174 + hy, 170, 174), w: tiW, h: tiH };
+            }
             const lTi = this._ensureOrLocal('hud_traffic_info', Object.assign({
                 target: 'hud', klass: 'overlay', contend: false, visible: true, z: 15,
             }, tiRect));
             const overLim = Boolean(amapLimitObj && typeof t.speedKmh === 'number' && isFinite(t.speedKmh) && t.speedKmh > amapLimitObj.limitKmh + 2);
             const adviceLabel = trafficAdviceLabel(trafficAdvice, getLanguage());
-            const criticalPulse = Boolean((overspeedObj && overspeedObj.level >= 2) ||
-                (trafficAdvice && trafficAdvice.active && trafficAdvice.tone === 'red'));
-            const pulsePhase = criticalPulse ? (Math.floor(now / 350) % 2) : 0;
+            // Steady high-contrast warning instead of 350ms strobe (avoids distracting HUD flicker)
+            const pulsePhase = 0;
             const destSigT = (destEnergy && destEnergy.active) ? (destEnergy.level + ':' + destEnergy.arriveKm + ':' + destEnergy.type) : '';
             const tik = [
                 tlObj ? (tlObj.color + ':' + tlObj.seconds) : '',
@@ -5914,8 +5927,8 @@ class OverlayRenderer {
             }
         }
         const dropOrder = (destEnergy && destEnergy.level === 'short')
-            ? ['advice', 'dest', 'light']
-            : ['dest', 'advice', 'light'];
+            ? ['light', 'advice', 'dest']
+            : ['dest', 'light', 'advice'];
         for (const dropKind of dropOrder) {
             if (total() <= maxW) break;
             const di = chips.findIndex((c) => c.kind === dropKind);

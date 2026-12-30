@@ -610,6 +610,8 @@ class MediaTracker {
         this._coverClearAt = 0;
         this._coverPending = true;
         this._lastTrackChangeAt = 0;
+        this._lastHmiProgResetUsedAt = 0;
+        this._lastMpProgResetUsedAt = 0;
         this._lastEmptyCoverAt = 0;
         this._hmiEmptySince = 0;
         this._hmiEmptyTimer = null;
@@ -2215,11 +2217,20 @@ class MediaTracker {
             prevMeta && curRelId !== null && prevRelId !== null && curRelId === prevRelId &&
             !albumChanged && prevArtist && parsed.artist === prevArtist && parsed.explicitTitle
         );
-        const isLyricOnlyUpdate = !authoritativeBoundary && (
+        const hmiProgReset = Boolean(
+            this._lastProgResetAt > 0 &&
+            this._lastProgResetAt !== this._lastHmiProgResetUsedAt &&
+            (now - this._lastProgResetAt) <= 6000
+        );
+        const isLyricOnlyUpdate = !authoritativeBoundary && !hmiProgReset && (
             isSameTrackIdLyric ||
             (!isMetaOnlyShape && Boolean(prevArtist && parsed.artist === prevArtist)) ||
             (hasTrustedMp && isMetaOnlyShape)
         );
+        if (hmiProgReset && prevKey && prevKey !== nextKey) {
+            // Mark consumed for HMI only so a trailing MediaPlayer update still sees the reset
+            this._lastHmiProgResetUsedAt = this._lastProgResetAt;
+        }
         if (!prevKey || authoritativeBoundary || (prevKey !== nextKey && !isLyricOnlyUpdate)) {
             const coal = prevKey
                 ? this._tryCoalesceTrackBound('meta', now, curRelId, '', prevRelId)
@@ -2618,8 +2629,25 @@ class MediaTracker {
         const rawCover = (parsed.coverBytes && hasImageMagic(parsed.coverBytes)) ? parsed.coverBytes : null;
         const rawCoverKey = rawCover ? fnv1aHex(rawCover) : '';
         const coverBytesChanged = Boolean(rawCoverKey && prev && prev.coverKey && rawCoverKey !== prev.coverKey);
-        const trackChanged = Boolean(!prev || artistChanged || albumChanged || coverFileChanged || coverBytesChanged || (prevTrack !== nextTrack && !prevArtist));
-        const isLyricOnlyUpdate = Boolean(prev && !artistChanged && !albumChanged && !coverFileChanged && !coverBytesChanged && prevArtist && parsed.artist === prevArtist && prev.title !== parsed.title);
+        const progJustReset = Boolean(
+            this._lastProgResetAt > 0 &&
+            this._lastProgResetAt !== this._lastMpProgResetUsedAt &&
+            (now - this._lastProgResetAt) <= 6000
+        );
+        const titleStableLong = Boolean(
+            prev && prev.title !== parsed.title &&
+            this.trackSinceMs > 0 && (now - this.trackSinceMs) >= 20000 &&
+            (!this._lastTitleChangeAt || (now - this._lastTitleChangeAt) >= 15000)
+        );
+        if (prev && prev.title !== parsed.title) {
+            this._lastTitleChangeAt = now;
+        }
+        const sameArtistNewTrack = Boolean(prev && prev.title !== parsed.title && (progJustReset || titleStableLong));
+        if (sameArtistNewTrack && progJustReset) {
+            this._lastMpProgResetUsedAt = this._lastProgResetAt;
+        }
+        const trackChanged = Boolean(!prev || artistChanged || albumChanged || coverFileChanged || coverBytesChanged || sameArtistNewTrack || (prevTrack !== nextTrack && !prevArtist));
+        const isLyricOnlyUpdate = Boolean(prev && !artistChanged && !albumChanged && !coverFileChanged && !coverBytesChanged && !sameArtistNewTrack && prevArtist && parsed.artist === prevArtist && prev.title !== parsed.title);
 
         const explicitTrackChange = Boolean(trackChanged && !isLyricOnlyUpdate);
         const preserveFileKey = Boolean(
@@ -2676,7 +2704,7 @@ class MediaTracker {
                 (now - (this._lastTrackChangeAt || 0)) <= 1000 &&
                 this._mpMatchesHmiTrack(parsed, false, this._resolveHmiTrack())
             );
-            if (!hmiJustTracked) {
+            if (!hmiJustTracked && !progJustReset) {
                 this._markTrackChanged('mp_meta');
             }
             if (!rawCover && !parsed.coverFile && this.cover &&
@@ -2698,8 +2726,11 @@ class MediaTracker {
                 this._coverFilePath === parsed.coverFile
             );
             if (explicitTrackChange || coverFileChanged) {
-                // Re-read on explicit track change so players overwriting the same file path update art.
-                this._clearCoverFileWatch();
+                // Re-read on explicit track change, but preserve an active post-reset watch on the same file
+                // so delayed file overwrites after the title update are still picked up.
+                if (!progJustReset || !this._coverFileWatch || this._coverFileWatch.filePath !== parsed.coverFile) {
+                    this._clearCoverFileWatch();
+                }
                 this._loadCoverFile(parsed.coverFile, true, slot.inst);
             } else if ((!this.cover || this._coverPending) && !sameFileInFlight) {
                 // Share a single in-flight read/decode across rapid lyric updates for the same track & file.
@@ -2747,6 +2778,7 @@ class MediaTracker {
             this._notifyMediaChange('mp_pause');
         }
         if (durationChanged || trackRestarted) {
+            this._lastProgResetAt = now;
             const prevKey = (slot.meta && slot.meta.coverKey) || (this.cover && this.cover.id) || '';
             this._markTrackChanged('mp_prog');
             if (slot.meta && slot.meta.coverFile) {

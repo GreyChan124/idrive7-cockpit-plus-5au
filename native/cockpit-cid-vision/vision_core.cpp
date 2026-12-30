@@ -2610,42 +2610,84 @@ void extractAmapTrafficAndLimit(const uint8_t *frame, uint32_t fw, uint32_t fh, 
     // 2. Amap Speed-Limit red-ring white-disc badge scan (both left & right edges, adaptive multi-radius)
     if (slOut) {
         const int regions[2][2] = {
-            {(int)(fw * 0.70f), (int)(fw * 0.97f)},
-            {(int)(fw * 0.02f), (int)(fw * 0.28f)},
+            {(int)(fw * 0.68f), (int)(fw * 0.97f)},
+            {(int)(fw * 0.02f), (int)(fw * 0.44f)},
         };
-        const int ly0 = (int)(fh * 0.10f), ly1 = (int)(fh * 0.90f);
+        const int ly0 = (int)(fh * 0.08f), ly1 = (int)(fh * 0.92f);
         const int radii[4] = {
             std::max(12, (int)(fh * 0.026f)),
             std::max(16, (int)(fh * 0.034f)),
             std::max(20, (int)(fh * 0.042f)),
             std::max(24, (int)(fh * 0.052f)),
         };
+        auto isRedRing = [](uint8_t pr, uint8_t pg, uint8_t pb) -> bool {
+            return pr >= 165 && (int)pr - (int)pg >= 65 && (int)pr - (int)pb >= 60;
+        };
+        auto isWhiteDisc = [](uint8_t pr, uint8_t pg, uint8_t pb) -> bool {
+            return pr >= 175 && pg >= 175 && pb >= 175;
+        };
         for (int reg = 0; reg < 2 && !slOut->active; reg++) {
             const int lx0 = regions[reg][0], lx1 = regions[reg][1];
-            for (int y = ly0; y < ly1 && !slOut->active; y += 6) {
-                for (int x = lx0; x < lx1 && !slOut->active; x += 6) {
+            for (int y = ly0; y < ly1 && !slOut->active; y += 5) {
+                for (int x = lx0; x < lx1 && !slOut->active; x += 5) {
                     uint8_t r, g, b;
                     readRgbPx(frame, fw, (uint32_t)x, (uint32_t)y, fmt, r, g, b);
-                    if (r < 195 || g < 195 || b < 195) continue; // white disc interior
+                    const bool darkCenter = (r < 120 && g < 120 && b < 120);
+                    if (!isWhiteDisc(r, g, b) && !darkCenter) continue;
                     int matchedRad = 0;
                     for (int ri = 0; ri < 4; ri++) {
                         const int rad = radii[ri];
                         int redRing = 0;
+                        int whiteInner = 0;
                         const int offs[4][2] = {{0, -rad}, {0, rad}, {-rad, 0}, {rad, 0}};
+                        const int hrad = std::max(4, rad / 2);
+                        const int ioffs[4][2] = {{0, -hrad}, {0, hrad}, {-hrad, 0}, {hrad, 0}};
                         for (int k = 0; k < 4; k++) {
                             int px = x + offs[k][0], py = y + offs[k][1];
-                            if (px < 0 || py < 0 || px >= (int)fw || py >= (int)fh) continue;
-                            uint8_t pr, pg, pb;
-                            readRgbPx(frame, fw, (uint32_t)px, (uint32_t)py, fmt, pr, pg, pb);
-                            if (pr >= 180 && (int)pr - (int)pg >= 80 && (int)pr - (int)pb >= 75) redRing++;
+                            if (px >= 0 && py >= 0 && px < (int)fw && py < (int)fh) {
+                                uint8_t pr, pg, pb;
+                                readRgbPx(frame, fw, (uint32_t)px, (uint32_t)py, fmt, pr, pg, pb);
+                                if (isRedRing(pr, pg, pb)) redRing++;
+                            }
+                            int ix = x + ioffs[k][0], iy = y + ioffs[k][1];
+                            if (ix >= 0 && iy >= 0 && ix < (int)fw && iy < (int)fh) {
+                                uint8_t ir, ig, ib;
+                                readRgbPx(frame, fw, (uint32_t)ix, (uint32_t)iy, fmt, ir, ig, ib);
+                                if (isWhiteDisc(ir, ig, ib)) whiteInner++;
+                            }
                         }
-                        if (redRing >= 3) { matchedRad = rad; break; }
+                        if (redRing >= 3 && whiteInner >= 2) { matchedRad = rad; break; }
                     }
                     if (matchedRad > 0) {
-                        const int rx = std::max(10, (matchedRad * 82) / 100);
-                        const int ry = std::max(8, (matchedRad * 68) / 100);
-                        const int spd = readNumberInBox(frame, fw, fh, fmt, x - rx, y - ry, x + rx, y + ry, false, 3);
-                        if (spd >= 20 && spd <= 120 && spd % 10 == 0) {
+                        // Re-center inside the red ring so off-center hits never clip a digit
+                        int lx = x, rxEdge = x, ty = y, by = y;
+                        const int lim = matchedRad + 8;
+                        for (int d = 1; d <= lim && x - d >= 0; d++) {
+                            uint8_t pr, pg, pb;
+                            readRgbPx(frame, fw, (uint32_t)(x - d), (uint32_t)y, fmt, pr, pg, pb);
+                            if (isRedRing(pr, pg, pb)) { lx = x - d; break; }
+                        }
+                        for (int d = 1; d <= lim && x + d < (int)fw; d++) {
+                            uint8_t pr, pg, pb;
+                            readRgbPx(frame, fw, (uint32_t)(x + d), (uint32_t)y, fmt, pr, pg, pb);
+                            if (isRedRing(pr, pg, pb)) { rxEdge = x + d; break; }
+                        }
+                        for (int d = 1; d <= lim && y - d >= 0; d++) {
+                            uint8_t pr, pg, pb;
+                            readRgbPx(frame, fw, (uint32_t)x, (uint32_t)(y - d), fmt, pr, pg, pb);
+                            if (isRedRing(pr, pg, pb)) { ty = y - d; break; }
+                        }
+                        for (int d = 1; d <= lim && y + d < (int)fh; d++) {
+                            uint8_t pr, pg, pb;
+                            readRgbPx(frame, fw, (uint32_t)x, (uint32_t)(y + d), fmt, pr, pg, pb);
+                            if (isRedRing(pr, pg, pb)) { by = y + d; break; }
+                        }
+                        const int cx = (lx + rxEdge) / 2;
+                        const int cy = (ty + by) / 2;
+                        const int rx = std::max(10, (matchedRad * 84) / 100);
+                        const int ry = std::max(8, (matchedRad * 70) / 100);
+                        const int spd = readNumberInBox(frame, fw, fh, fmt, cx - rx, cy - ry, cx + rx, cy + ry, false, 3);
+                        if (spd >= 20 && spd <= 130 && spd % 5 == 0) {
                             slOut->active = true;
                             slOut->limitKmh = spd;
                         }

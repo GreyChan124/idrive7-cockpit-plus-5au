@@ -1891,6 +1891,35 @@ int main() {
         extractAmapTrafficAndLimit(img.data(), fw, fh, PixelFormat::BGRA32, nullptr, &tl, &sl);
         assert(tl.active && tl.color == "red" && tl.seconds == 36);
         assert(sl.active && sl.limitKmh == 60);
+
+        // Speed limit boundary checks: 35 (%5 step) and 130 (upper bound)
+        auto drawLimitSign = [&](int limitVal, int rad) {
+            fillRectBgra(img, fw, fh, 0, 0, fw, fh, 24, 28, 34);
+            for (int dy = -rad - 3; dy <= rad + 3; ++dy) {
+                for (int dx = -rad - 3; dx <= rad + 3; ++dx) {
+                    const int d2 = dx * dx + dy * dy;
+                    if (d2 <= (rad - 2) * (rad - 2)) fillRectBgra(img, fw, fh, sx + dx, sy + dy, sx + dx + 1, sy + dy + 1, 244, 246, 248);
+                    else if (d2 <= (rad + 3) * (rad + 3)) fillRectBgra(img, fw, fh, sx + dx, sy + dy, sx + dx + 1, sy + dy + 1, 225, 42, 42);
+                }
+            }
+            if (limitVal == 35) {
+                draw7Seg(img, fw, fh, sx - 14, sy - 11, 3, 18, 20, 24);
+                draw7Seg(img, fw, fh, sx + 2,  sy - 11, 5, 18, 20, 24);
+            } else if (limitVal == 130) {
+                fillRectBgra(img, fw, fh, sx - 16, sy - 9, sx - 12, sy + 10, 18, 20, 24);
+                draw7Seg(img, fw, fh, sx - 10, sy - 11, 3, 18, 20, 24);
+                draw7Seg(img, fw, fh, sx + 5,  sy - 11, 0, 18, 20, 24);
+            }
+        };
+        drawLimitSign(35, sr);
+        sl = SpeedLimitResult{};
+        extractAmapTrafficAndLimit(img.data(), fw, fh, PixelFormat::BGRA32, nullptr, nullptr, &sl);
+        assert(sl.active && sl.limitKmh == 35);
+
+        drawLimitSign(130, 25);
+        sl = SpeedLimitResult{};
+        extractAmapTrafficAndLimit(img.data(), fw, fh, PixelFormat::BGRA32, nullptr, nullptr, &sl);
+        assert(sl.active && sl.limitKmh == 130);
     }
 
     std::printf("cockpit-cid-vision BGRA32 & Amap/Baidu LHD/RHD tests: ALL PASSED\n");

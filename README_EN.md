@@ -17,6 +17,10 @@ For the original features, installation steps and known issues, see the [officia
 ## Feature List (newest first)
 
 <!-- FEATURE_LIST_START -->
+### v0.10.14
+
+- **fix(v0.10.13): stabilize cover art, prioritize HV electric range & optimize HUD nav**
+
 ### v0.10.13
 
 - **Album cover stability fix**: tighten `trackGen` generation checks on cover decode/refetch, detect inline `coverBytes` hash changes, and clear stale covers on timeout during rapid track switches.

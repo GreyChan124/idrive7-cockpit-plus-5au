@@ -17,6 +17,10 @@
 ## 功能列表（按版本，最新在最前）
 
 <!-- FEATURE_LIST_START -->
+### v0.10.14
+
+- **fix(v0.10.13): stabilize cover art, prioritize HV electric range & optimize HUD nav**
+
 ### v0.10.13
 
 - **媒体专辑封面稳定性修复**：修复切歌竞争条件与 `trackGen` 代际校验，支持内嵌封面字节哈希变更检测与超时清理旧封面，避免快速切歌时封面错乱或残留。
