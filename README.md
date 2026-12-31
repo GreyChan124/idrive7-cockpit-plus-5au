@@ -17,6 +17,12 @@
 ## 功能列表（按版本，最新在最前）
 
 <!-- FEATURE_LIST_START -->
+### v0.10.15
+
+- **媒体连续切歌封面刷新修复**：修复复用同一 `coverFile` 路径时连续快速切歌导致旧封面字节被误认、提前清除 `_coverPending` 与文件监听的问题，并确保 `_coverPending` 期间持续查询 MediaPlayer 封面。
+- **HUD 路口实景白天透明抠像优化**：改进 `fullview-patch.js` 白天场景判定（增加高亮低饱和像素占比 `bright_pct >= 18%`），并在透明背景区域严格置零亮度及平滑混合引导线。
+- **FullView Companion 同步升级**：配套 `cockpit-fullview` 升级至 `1.2.27`。
+
 ### v0.10.14
 
 - **fix(v0.10.13): stabilize cover art, prioritize HV electric range & optimize HUD nav**

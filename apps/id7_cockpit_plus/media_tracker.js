@@ -609,6 +609,7 @@ class MediaTracker {
         this._coverUpdatedAt = 0;
         this._coverClearAt = 0;
         this._coverPending = true;
+        this._prevCoverIdBeforeTrackChange = '';
         this._lastTrackChangeAt = 0;
         this._lastHmiProgResetUsedAt = 0;
         this._lastMpProgResetUsedAt = 0;
@@ -1178,6 +1179,9 @@ class MediaTracker {
         );
         this._lastTrackChangeAt = wallNow;
         this._trackGen = (this._trackGen || 0) + 1;
+        if (this.cover && this.cover.id && !this._coverPending) {
+            this._prevCoverIdBeforeTrackChange = this.cover.id;
+        }
         this._coverPending = !coverJustArrived;
         if (this._coverPending && this.cover && this._lastEmptyCoverAt > 0 &&
             (wallNow - this._lastEmptyCoverAt) <= 1500 &&
@@ -1271,9 +1275,10 @@ class MediaTracker {
         // Coalesce duplicate in-flight async requests for the same owner/source epoch/key so
         // rapid HMI CoverArt repeats do not cancel and starve the single-threaded native decoder.
         if (!syncDecode) {
+            const expFile = expectedCoverFile || '';
             const matchJob = (j) => Boolean(
                 j && !j.cancelled && j.key === key && j.owner === owner &&
-                (owner ? (j.reqGen === reqGen) : (j.sourceEpoch === curSourceEpoch))
+                (owner ? (j.reqGen === reqGen || (expFile && j.expectedCoverFile === expFile)) : (j.sourceEpoch === curSourceEpoch))
             );
             if (matchJob(this._activeDecode)) {
                 if (typeof doneCb === 'function' && this._activeDecode.doneCbs.length < 12) {
@@ -1290,12 +1295,15 @@ class MediaTracker {
                 return true;
             }
         }
-        this._coverClearAt = 0;
-        this._coverPending = false;
-        this._cancelCoverTimers();
-        this._coverUpdatedAt = Date.now();
-        this._flushAndCancelPendingDecode(owner);
         const cached = this._cacheGet(key);
+        if (expectedCoverFile && cached && cached === this.cover && this._coverPending &&
+            this._prevCoverIdBeforeTrackChange && key === this._prevCoverIdBeforeTrackChange) {
+            // Reused coverFile on disk still holds the previous track's unchanged bytes:
+            // keep _coverPending active and preserve refetch/watch timers to catch delayed overwrite.
+            if (typeof doneCb === 'function') doneCb(false, 'unchanged_stale');
+            return false;
+        }
+        this._flushAndCancelPendingDecode(owner);
         if (cached) {
             this._decodeSeq++;
             this._clearNextDecode('stale_gen');
@@ -1305,6 +1313,11 @@ class MediaTracker {
             this._coverOwnerInst = owner;
             const slotMeta = owner && this._mpInstances && this._mpInstances[owner] ? this._mpInstances[owner].meta : null;
             if (slotMeta) slotMeta.coverKey = key;
+            this._coverClearAt = 0;
+            this._coverPending = false;
+            this._prevCoverIdBeforeTrackChange = '';
+            this._cancelCoverTimers();
+            this._coverUpdatedAt = Date.now();
             const fwCached = this._coverFileWatch;
             if (fwCached && fwCached.inst === owner && fwCached.oldKey && key !== fwCached.oldKey) {
                 this._clearCoverFileWatch();
@@ -1329,7 +1342,14 @@ class MediaTracker {
             }
             if (this._stopped || seq !== this._decodeSeq) return false;
             if (owner) {
-                if (reqGen !== (this._trackGen || 0) || !this._canMpOwnCover(owner, null)) return false;
+                const curSlotMeta = this._mpInstances && this._mpInstances[owner] ? this._mpInstances[owner].meta : null;
+                const sameOwnedMeta = Boolean(
+                    curSlotMeta && (
+                        (expectedCoverFile && curSlotMeta.coverFile === expectedCoverFile) ||
+                        (curSlotMeta.coverKey && curSlotMeta.coverKey === key)
+                    )
+                );
+                if ((!sameOwnedMeta && reqGen !== (this._trackGen || 0)) || !this._canMpOwnCover(owner, null)) return false;
             } else if (curSourceEpoch !== (this._sourceEpoch || 0)) {
                 return false;
             }
@@ -1341,13 +1361,15 @@ class MediaTracker {
             this._coverOwnerInst = owner;
             if (owner && this._mpInstances && this._mpInstances[owner] && this._mpInstances[owner].meta) {
                 const curMeta = this._mpInstances[owner].meta;
-                if (curMeta === slotMeta || (expectedCoverFile && curMeta.coverFile === expectedCoverFile && reqGen === (this._trackGen || 0))) {
+                if (curMeta === slotMeta || (expectedCoverFile && curMeta.coverFile === expectedCoverFile)) {
                     curMeta.coverKey = key;
                 }
             }
             this.coverRev++;
             this._coverClearAt = 0;
             this._coverPending = false;
+            this._prevCoverIdBeforeTrackChange = '';
+            this._cancelCoverTimers();
             this._coverUpdatedAt = Date.now();
             const fw = this._coverFileWatch;
             if (fw && fw.inst === owner && fw.oldKey && key !== fw.oldKey) {
@@ -1367,6 +1389,7 @@ class MediaTracker {
             key,
             reqGen,
             sourceEpoch: curSourceEpoch,
+            expectedCoverFile: expectedCoverFile || '',
             buf,
             handle: null,
             payloadSent: false,
@@ -1579,7 +1602,7 @@ class MediaTracker {
                 this._emitCoverDiag({ ev: 'query', ownerInst: '', stage: stageName, result: 'err', ms: Date.now() - h0 });
             });
         }
-        if (!this.cover) {
+        if (!this.cover || this._coverPending) {
             const activeSlot = this._pickActiveMp();
             const entry = activeSlot && this._canMpOwnCover(activeSlot.inst, activeSlot.meta) &&
                 this._findMpSub(activeSlot.inst);
@@ -1591,7 +1614,7 @@ class MediaTracker {
                 mpx.getValue('currentItemMetadata', 2500).then((v) => {
                     this._mpQueryInFlight[reqInst] = false;
                     const ms = Date.now() - m0;
-                    if (this._stopped || reqGen !== (this._trackGen || 0) || this.cover || !v) {
+                    if (this._stopped || reqGen !== (this._trackGen || 0) || (this.cover && !this._coverPending) || !v) {
                         this._emitCoverDiag({
                             ev: 'query', ownerInst: reqInst, stage: stageName,
                             result: !v ? 'empty' : 'rejected',
@@ -1837,11 +1860,18 @@ class MediaTracker {
         if (w.timer && typeof w.timer.unref === 'function') w.timer.unref();
     }
 
-    _loadCoverFile(rawPath, allowRetry, ownerInst) {
+    _loadCoverFile(rawPath, allowRetry, ownerInst, doneHook) {
+        let doneNotified = false;
+        const notifyDone = (ok, reason) => {
+            if (doneNotified) return;
+            doneNotified = true;
+            if (typeof doneHook === 'function') doneHook(ok, reason);
+        };
         const scheme = diagScheme(rawPath);
         const filePath = typeof rawPath === 'string' ? rawPath.replace(/^file:\/\/(?:localhost)?/i, '').trim() : '';
         if (!filePath || filePath.length > 360 || filePath.indexOf('..') >= 0) {
             this._emitCoverDiag({ ev: 'file', ownerInst: ownerInst || '', scheme, result: 'rejected', rejectReason: 'bad_path' });
+            notifyDone(false, 'bad_path');
             return;
         }
         const owner = ownerInst || '';
@@ -1849,6 +1879,7 @@ class MediaTracker {
         const reqSourceEpoch = this._sourceEpoch || 0;
         if (owner && !this._canMpOwnCover(owner, null)) {
             this._emitCoverDiag({ ev: 'file', ownerInst: owner, scheme, result: 'rejected', rejectReason: 'foreign_owner' });
+            notifyDone(false, 'foreign_owner');
             return;
         }
         const fseq = ++this._coverFileSeq;
@@ -1863,12 +1894,17 @@ class MediaTracker {
         const t0 = Date.now();
         const isFileReqStale = () => {
             if (this._stopped || fseq !== this._coverFileSeq) return true;
-            if (owner) return reqGen !== (this._trackGen || 0) || !this._canMpOwnCover(owner, null);
+            if (owner) {
+                const curSlotF = this._mpInstances && this._mpInstances[owner];
+                const stillHasFile = Boolean(curSlotF && curSlotF.meta && curSlotF.meta.coverFile === rawPath);
+                return !stillHasFile || !this._canMpOwnCover(owner, null);
+            }
             return reqSourceEpoch !== (this._sourceEpoch || 0);
         };
         const onFail = (reason) => {
             if (fseq === this._coverFileSeq) { this._coverFileInFlight = false; this._coverFileOwner = ''; this._coverFilePath = ''; }
             this._emitCoverDiag({ ev: 'file', ownerInst: owner, scheme, result: 'err', rejectReason: reason || 'read_err', ms: Date.now() - t0 });
+            notifyDone(false, reason || 'read_err');
             if (!allowRetry || isFileReqStale()) return;
             this._scheduleCoverRefetch({ inst: owner });
             this._coverFileRetryTimer = setTimeout(() => {
@@ -1927,7 +1963,14 @@ class MediaTracker {
                             ev: 'file', ownerInst: owner, scheme, hasBuf: true, bufLen: buf.length, magic: diagMagic(buf),
                             result: ok ? 'ok' : 'rejected', rejectReason: ok ? 'none' : (reason || 'bad_magic'), ms: Date.now() - t0,
                         });
-                        if (!ok && reason !== 'stale_gen') onFail('bad_magic');
+                        if (!ok && reason !== 'stale_gen' && reason !== 'unchanged_stale') {
+                            onFail(reason || 'bad_magic');
+                        } else {
+                            notifyDone(ok, reason);
+                            if (!ok && reason === 'unchanged_stale' && this._coverPending && !this._hasRefetchCycleFor(owner)) {
+                                this._scheduleCoverRefetch({ inst: owner });
+                            }
+                        }
                     }, true, rawPath, reqSourceEpoch);
                 });
             });
@@ -2726,10 +2769,11 @@ class MediaTracker {
                 this._coverFilePath === parsed.coverFile
             );
             if (explicitTrackChange || coverFileChanged) {
-                // Re-read on explicit track change, but preserve an active post-reset watch on the same file
-                // so delayed file overwrites after the title update are still picked up.
-                if (!progJustReset || !this._coverFileWatch || this._coverFileWatch.filePath !== parsed.coverFile) {
-                    this._clearCoverFileWatch();
+                // Re-read on explicit track change, and keep/arm file watch on reused coverFile
+                // so delayed disk overwrites after rapid skips or metadata updates are still picked up.
+                const prevKey = (prev && prev.coverKey) || (this.cover && this.cover.id) || '';
+                if (!this._coverFileWatch || this._coverFileWatch.filePath !== parsed.coverFile) {
+                    this._startCoverFileWatch(slot.inst, parsed.coverFile, prevKey);
                 }
                 this._loadCoverFile(parsed.coverFile, true, slot.inst);
             } else if ((!this.cover || this._coverPending) && !sameFileInFlight) {

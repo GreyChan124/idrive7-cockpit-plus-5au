@@ -8681,11 +8681,11 @@ function inBox(x, y, box) {
         assert.strictEqual(mg.visible, true, 'offline-changed GPU marquee must reveal once drained');
         rReal.close();
 
-        // 8. app.json must keep default 192 MB budget (no memoryKB override), brakeIndicator default 'off', and synced 0.10.14 / 1.2.26 / 2.9.18 versions
+        // 8. app.json must keep default 192 MB budget (no memoryKB override), brakeIndicator default 'off', and synced 0.10.15 / 1.2.27 / 2.9.18 versions
         const appSpec2 = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
         assert.strictEqual(appSpec2.memoryKB, undefined, 'app.json must NOT set memoryKB override');
-        assert.strictEqual(appSpec2.version, '0.10.14', 'app.json version must be 0.10.14');
-        assert.strictEqual(appSpec2.requires['cockpit-fullview'], '1.2.26', 'app.json must require cockpit-fullview 1.2.26');
+        assert.strictEqual(appSpec2.version, '0.10.15', 'app.json version must be 0.10.15');
+        assert.strictEqual(appSpec2.requires['cockpit-fullview'], '1.2.27', 'app.json must require cockpit-fullview 1.2.27');
         assert.strictEqual(appSpec2.requires['waze-on-cluster'], '2.9.18', 'app.json must require waze-on-cluster 2.9.18');
         const smartAlertsItem = appSpec2.settings.find((it) => it && it.key === 'smartAlerts');
         assert.strictEqual(smartAlertsItem && smartAlertsItem.default, false, 'smartAlerts default in app.json must be false');
@@ -11035,10 +11035,12 @@ function inBox(x, y, box) {
         const snap = nt.snapshot(t0 + 30000, t0 + 30000); // 30s later (> old 15s expiry)
         assert.ok(snap.eta && snap.eta.remainMeters === 320000, 'final destination (320km) must win over 5km waypoint and stay valid past 15s');
 
-        // 4. fullview-patch.js minimal_ mode removes top fade_h and supports daytime bg > kMinMaxBg
+        // 4. fullview-patch.js minimal_ mode removes top fade_h, uses bright_pct day detection, drops v>bg+6 white leak, and outputs Y=0 for transparent pixels
         const patchSrc = fs.readFileSync(path.join(__dirname, '..', 'native', 'fullview-patch.js'), 'utf8');
         assert.strictEqual(patchSrc.indexOf('fade_h'), -1, 'top black gradient fade_h must be removed');
-        assert.ok(patchSrc.indexOf('const bool is_day = (bg > kMinMaxBg);') >= 0, 'daytime HUD minimal map background keying must be present');
+        assert.ok(patchSrc.indexOf('const bool is_day = (bright_pct >= 18u) || (bg > kMinMaxBg);') >= 0, 'daytime HUD minimal map must use bright_pct + kMinMaxBg');
+        assert.strictEqual(patchSrc.indexOf('if (v > bg + 6)'), -1, 'daytime HUD minimal map must NOT keep v > bg + 6 white background');
+        assert.ok(patchSrc.indexOf('const uint8_t yv = (kv == 0) ? 0 :') >= 0, 'keyed-out minimal_ pixels must output Y=0 transparent black');
 
         // 5. Regression: feedHmiMetadata before feedMediaPlayerMetadata must not clear _lastProgResetAt for MP
         const mtRace = new MediaTracker({ log: { info: () => {}, warn: () => {} } });
@@ -11100,6 +11102,80 @@ function inBox(x, y, box) {
         assert.ok(rLayout.layers.hud_main && rLayout.layers.hud_main.visible, 'non-split_2a hud_main visible');
         assert.strictEqual(ovOverlap(rLayout.layers.hud_traffic_info.rect, rLayout.layers.hud_main.rect), false, 'tiRect must not overlap hud_main in non-split_2a');
         assert.strictEqual(ovOverlap(rLayout.layers.hud_traffic_info.rect, rLayout.layers.hud_junction.rect), false, 'tiRect must not overlap hud_junction in non-split_2a');
+
+        // 7. Regression: rapid skip on reused coverFile must NOT lock old cover or kill _coverPending / refetch,
+        //    and _queryCoverArtNow must still query MediaPlayer when this.cover is set & _coverPending is true
+        const mtRapid = new MediaTracker({ log: { info: () => {}, warn: () => {} } });
+        const mkValidPng = (r, g, b) => {
+            const zlib = require('zlib');
+            const crc32 = (buf) => {
+                let c = 0xffffffff;
+                for (let i = 0; i < buf.length; i++) {
+                    c ^= buf[i];
+                    for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (c & 1 ? 0xedb88320 : 0);
+                }
+                return (c ^ 0xffffffff) >>> 0;
+            };
+            const chunk = (type, data) => {
+                const len = Buffer.alloc(4);
+                len.writeUInt32BE(data.length, 0);
+                const body = Buffer.concat([Buffer.from(type), data]);
+                const crc = Buffer.alloc(4);
+                crc.writeUInt32BE(crc32(body), 0);
+                return Buffer.concat([len, body, crc]);
+            };
+            const ihdr = Buffer.alloc(13);
+            ihdr.writeUInt32BE(2, 0); ihdr.writeUInt32BE(2, 4);
+            ihdr[8] = 8; ihdr[9] = 2; // 8-bit RGB
+            const raw = Buffer.from([0, r, g, b, r, g, b, 0, r, g, b, r, g, b]);
+            return Buffer.concat([
+                Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+                chunk('IHDR', ihdr),
+                chunk('IDAT', zlib.deflateSync(raw)),
+                chunk('IEND', Buffer.alloc(0)),
+            ]);
+        };
+        const png1 = mkValidPng(240, 20, 20);
+        const png3 = mkValidPng(20, 220, 40);
+        const tr1 = Date.now();
+        const mkMpArr = (title, artist, album, coverFile) => [
+            { key: 3, value: title },
+            { key: 5, value: artist },
+            { key: 7, value: album },
+            { key: 16, value: coverFile },
+        ];
+        mtRapid.feedMediaPlayerState('PLAYING', tr1, 'CarPlayMedia');
+        mtRapid.feedMediaPlayerMetadata(mkMpArr('Track 1', 'Artist A', 'Alb', '/tmp/reused_cover.png'), tr1, 'CarPlayMedia');
+        // Commit Track 1 synchronously
+        assert.strictEqual(mtRapid._applyCoverBytes('mp:CarPlayMedia', png1, true, 'CarPlayMedia', null, false, '/tmp/reused_cover.png'), true);
+        const cover1Id = mtRapid.cover && mtRapid.cover.id;
+        assert.ok(cover1Id, 'Track 1 cover must be committed');
+        assert.strictEqual(mtRapid._coverPending, false);
+        // Rapid skip Track 1 -> Track 2 -> Track 3
+        mtRapid.feedMediaPlayerMetadata(mkMpArr('Track 2', 'Artist B', 'Alb2', '/tmp/reused_cover.png'), tr1 + 100, 'CarPlayMedia');
+        mtRapid.feedMediaPlayerMetadata(mkMpArr('Track 3', 'Artist C', 'Alb3', '/tmp/reused_cover.png'), tr1 + 200, 'CarPlayMedia');
+        assert.strictEqual(mtRapid._coverPending, true, 'rapid skip must keep _coverPending=true');
+        assert.ok(mtRapid._coverFileWatch, 'rapid skip on reused coverFile must arm _coverFileWatch');
+        // Stale read of Track 1 bytes from reused coverFile must be rejected as unchanged_stale and keep _coverPending=true
+        let staleReason = '';
+        const staleAccepted = mtRapid._applyCoverBytes('file:/tmp/reused_cover.png', png1, true, 'CarPlayMedia', (ok, reason) => { staleReason = reason; }, false, '/tmp/reused_cover.png');
+        assert.strictEqual(staleAccepted, false, 'reused coverFile with old Track 1 bytes must NOT be accepted');
+        assert.strictEqual(staleReason, 'unchanged_stale', 'must report unchanged_stale');
+        assert.strictEqual(mtRapid._coverPending, true, 'unchanged_stale must NOT clear _coverPending');
+        assert.ok(mtRapid._coverFileWatch, 'unchanged_stale must NOT clear _coverFileWatch');
+        // Now Track 3 bytes arrive on disk -> must update cover cleanly
+        const ok3 = mtRapid._applyCoverBytes('file:/tmp/reused_cover.png', png3, true, 'CarPlayMedia', null, false, '/tmp/reused_cover.png');
+        assert.strictEqual(ok3, true, 'new Track 3 cover bytes must be accepted');
+        assert.notStrictEqual(mtRapid.cover && mtRapid.cover.id, cover1Id, 'Track 3 cover id must replace Track 1');
+        assert.strictEqual(mtRapid._coverPending, false, 'Track 3 cover commit must clear _coverPending');
+        // Also verify _queryCoverArtNow queries MediaPlayer even when this.cover is still non-null (as long as _coverPending is true)
+        mtRapid.feedMediaPlayerMetadata(mkMpArr('Track 4', 'Artist D', 'Alb4', ''), tr1 + 2000, 'CarPlayMedia');
+        assert.ok(mtRapid.cover && mtRapid._coverPending, 'Track 4 holds previous cover while _coverPending=true');
+        let mpQueried = false;
+        mtRapid._mpSubs = [{ inst: 'CarPlayMedia', sub: { proxy: { getValue: () => { mpQueried = true; return Promise.resolve(null); } } } }];
+        mtRapid._queryCoverArtNow('s1_450', '');
+        assert.strictEqual(mpQueried, true, '_queryCoverArtNow must query MediaPlayer when _coverPending is true even if this.cover is non-null');
+        mtRapid.stop();
     });
 
     console.log('\nAll ' + passed + ' tests passed.');

@@ -17,6 +17,12 @@ For the original features, installation steps and known issues, see the [officia
 ## Feature List (newest first)
 
 <!-- FEATURE_LIST_START -->
+### v0.10.15
+
+- **Media rapid-skip cover refresh fix**: prevent stale bytes in a reused `coverFile` from clearing `_coverPending` and `_coverFileWatch` during rapid track skips, and keep querying MediaPlayer while `_coverPending` is active.
+- **HUD junction daytime keying optimization**: improve daytime scene detection in `fullview-patch.js` using bright neutral pixel ratio (`bright_pct >= 18%`), zero out transparent background luma, and blend route pixels cleanly.
+- **FullView Companion bump**: update bundled `cockpit-fullview` requirement to `1.2.27`.
+
 ### v0.10.14
 
 - **fix(v0.10.13): stabilize cover art, prioritize HV electric range & optimize HUD nav**
